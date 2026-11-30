@@ -43,6 +43,8 @@ export function startCloudRecording(mimeType: string, callbacks: CloudRecordingC
   let startedAt = 0
   let endedAt = 0
   const chunks: Blob[] = []
+  let release!: (completed: boolean) => void
+  const released = new Promise<boolean>(resolve => { release = resolve })
   trace?.('request')
 
   function close(abortRecorder: boolean) {
@@ -62,8 +64,10 @@ export function startCloudRecording(mimeType: string, callbacks: CloudRecordingC
     }
     source?.disconnect()
     analyser?.disconnect()
-    if (context && context.state !== 'closed') void context.close().catch(() => {})
     stream?.getTracks().forEach(track => track.stop())
+    if (context && context.state !== 'closed') {
+      void context.close().then(() => release(true), () => release(false))
+    } else release(true)
     chunks.length = 0
     trace?.('close', reason)
   }
@@ -230,6 +234,7 @@ export function startCloudRecording(mimeType: string, callbacks: CloudRecordingC
   })()
 
   return {
+    released,
     stop: () => stop(),
     cancel(stopReason: StopReason = 'user-cancel') {
       if (phase === 'closed') return

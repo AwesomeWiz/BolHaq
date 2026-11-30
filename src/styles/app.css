@@ -320,6 +320,9 @@ textarea { resize: vertical; }
 .balance-stats dt, .entry-meta { color: var(--color-muted); font-size: var(--type-caption); }
 .balance-stats dd { font-weight: 800; overflow-wrap: anywhere; }
 .balance-value, .balance-stats dd, .entry-amount, .confirmation-value { font-variant-numeric: tabular-nums; }
+.balance-replay { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.voice-panel .balance-replay { justify-content: center; margin-block: 8px; }
+.balance-replay p { font-size: var(--type-caption); }
 .playback-status:not(:empty) { font-size: var(--type-caption); background: var(--color-canvas); padding: 8px; border-radius: 8px; margin-top: 10px; }
 
 .quick-actions h2 { margin-bottom: 9px; }

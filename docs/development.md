@@ -87,6 +87,14 @@ Use an HTTPS Pages build that contains this change and has cloud speech enabled 
 
 Vite can show browser and recording diagnostics but does not run Pages Functions. To use Vite on a phone, configure trusted local HTTPS with `BOLHAQ_DEV_TLS_CERT` and `BOLHAQ_DEV_TLS_KEY`, or use a temporary tunnel to the local development port. [Cloudflare Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) · [Saaras REST audio formats](https://docs.sarvam.ai/api-reference/speech-to-text/transcribe)
 
+### Automatic balance answers on Safari and Chrome
+
+On an HTTPS build, use sample sites with a pending amount, a settled balance, and an advance.
+
+1. In iPhone Safari, select Malayalam, Hindi, and English in turn. Ask a pending-wage question from the microphone. Check that the written balance appears and playback starts after recording stops. For a named worksite, verify that the existing selection stays unchanged. Ask for the total and verify that advances do not offset other sites' pending wages.
+2. If autoplay is blocked, tap **Hear balance** once. For a cached Bulbul clip, the tap starts playback of that clip directly. The microphone tap warms the browser voice list, and Safari can still apply its autoplay policy to the later response. Worksite names are spoken locally when a compatible browser voice plays the answer. The existing Bulbul request contains only the locale, balance type, and amount, so the name remains on screen during cloud playback.
+3. In Android Chrome, repeat the same query twice. Check that each result speaks once. Start another recording, change language during playback, start the guided tour, close the overview, and switch tabs to verify interruption. A typed query and a manually opened overview should stay quiet. Tap the balance card speaker to confirm manual playback still works.
+
 ## Reproduce the README screenshots
 
 The [capture script](../scripts/capture-readme.mjs) uses a local production preview, disposable Playwright contexts, and an isolated demo ledger. It captures a 390 × 920 CSS-pixel viewport at 2× scale and encodes each screenshot to WebP. The listening and review states use scripted browser speech events. The capture settles browser narration without playing audio. The script accepts loopback origins and blocks the speech API calls.

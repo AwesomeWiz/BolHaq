@@ -58,13 +58,13 @@ function errorCodeFromStatus(status: number): Exclude<CloudTtsResult, { status: 
 }
 
 // Plays a fetched audio URL through an HTMLAudioElement with iOS restrictions in mind.
-// Returns 'spoken' | 'failed' | 'cancelled'.
-export type PlayResult = 'spoken' | 'failed' | 'cancelled'
+export type PlayResult = 'spoken' | 'failed' | 'cancelled' | 'blocked'
 
 export function playAudioUrl(
   url: string,
   signal: AbortSignal,
 ): Promise<PlayResult> {
+  if (signal.aborted) return Promise.resolve('cancelled')
   return new Promise(resolve => {
     const audio = new Audio(url)
     let settled = false
@@ -74,6 +74,7 @@ export function playAudioUrl(
       settled = true
       audio.onended = null
       audio.onerror = null
+      signal.removeEventListener('abort', onAbort)
       resolve(result)
     }
 
@@ -86,6 +87,10 @@ export function playAudioUrl(
     audio.onended = () => finish('spoken')
     audio.onerror = () => finish('failed')
 
-    audio.play().catch(() => finish('failed'))
+    function playFailed(error: unknown) {
+      finish(error instanceof DOMException && error.name === 'NotAllowedError' ? 'blocked' : 'failed')
+    }
+
+    try { void audio.play().catch(playFailed) } catch (error) { playFailed(error) }
   })
 }

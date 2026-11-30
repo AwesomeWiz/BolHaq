@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { DatabaseBackup, FileText, LayoutList, MessageSquareText } from 'lucide-react'
-import { AppHeader, EmployerCard, LocalFooter, ManualActions, TransactionList, WageBalance } from './components/LedgerPanels'
+import { AppHeader, BalanceReplay, EmployerCard, LocalFooter, ManualActions, TransactionList, WageBalance } from './components/LedgerPanels'
 import { EntryDialog } from './components/EntryDialog'
 import { BackupPanel } from './components/BackupPanel'
 import { GuidedTour, VoiceGuide } from './components/VoiceGuide'
@@ -14,6 +14,9 @@ import type { ReportView } from './components/WageReports'
 import type { VoiceFeedback } from './components/VoicePanel'
 import { LedgerError, totals, validateProposal } from './domain/ledger'
 import type { Ledger } from './domain/ledger'
+import { worksiteOverview } from './domain/reports'
+import { balanceAnswer } from './features/balanceAnswer'
+import type { BalanceAnswer } from './features/balanceAnswer'
 import { interpretIntent } from './domain/interpretIntent'
 import type { InterpretationIssue } from './domain/interpretIntent'
 import { draftFromIntent, newDraft, reviewDraft, withInlineEdits } from './features/proposals'
@@ -27,7 +30,7 @@ import type { PlaybackResult } from './services/readAloud'
 import { wageTools } from './locales/wageTools'
 import { speechToText } from './services/speech'
 import {
-  speakBalanceHybrid, spokenMoney, textToSpeech,
+  speakBalanceHybrid, textToSpeech,
   cancelCloudTts,
 } from './services/readAloud'
 import {
@@ -91,7 +94,9 @@ function shouldRouteToCloud(locale: Locale, isServiceBlocked: boolean): boolean 
 }
 
 type ToolView = ReportView | { view: 'backup' }
-type SiteRequest = { scope: 'select' | 'balance'; siteId?: string; message?: keyof Messages; transcript?: string }
+type VoiceOrigin = { locale: Locale; released: Promise<boolean> }
+type PlaybackArea = 'card' | 'answer'
+type SiteRequest = { scope: 'select' | 'balance'; siteId?: string; message?: keyof Messages; transcript?: string; voice?: VoiceOrigin }
 const clarification: Record<InterpretationIssue, keyof Messages> = {
   amount: 'clarifyAmount', details: 'clarify', worksite: 'clarifyWorksite', wholeDays: 'clarifyWholeDays',
   worksiteAmbiguous: 'clarifyDuplicateWorksite', paymentState: 'clarifyPaymentState', oneAction: 'clarifyOneAction',
@@ -114,13 +119,15 @@ export default function App() {
   const [feedback, setFeedback] = useState<VoiceFeedback>({ status: 'idle' })
   const [saving, setSaving] = useState(false)
   const [lastSavedId, setLastSavedId] = useState<string>()
-  const [playback, setPlayback] = useState<keyof Messages>()
+  const [playback, setPlayback] = useState<{ area: PlaybackArea; message: keyof Messages }>()
+  const [voiceBalance, setVoiceBalance] = useState<BalanceAnswer>()
   const [showConsentModal, setShowConsentModal] = useState(false)
 
   const lock = useRef(false)
   const playbackVersion = useRef(0)
   const recognition = useRef<ReturnType<typeof speechToText.listen> | null>(null)
   const capturing = useRef(false)
+  const releasingCapture = useRef<Promise<boolean> | null>(null)
   const cloudRecordingRef = useRef<ReturnType<typeof startCloudRecording> | null>(null)
   const cloudGeneration = useRef(0)
   const uploadAbortRef = useRef<AbortController | null>(null)
@@ -138,15 +145,20 @@ export default function App() {
     if (clearStatus) setTourPlayback(undefined)
   }, [])
 
+  const stopBalanceAudio = useCallback((clearStatus = true) => {
+    playbackVersion.current++
+    textToSpeech.cancel()
+    cancelCloudTts()
+    if (clearStatus) setPlayback(undefined)
+  }, [])
+
   const cancelSpeech = useCallback((reason: StopReason = 'user-cancel') => {
     stopTourAudio()
     recognition.current?.cancel()
     recognition.current = null
     capturing.current = false
-    playbackVersion.current++
-    textToSpeech.cancel()
-    cancelCloudTts()
-    setPlayback(undefined)
+    stopBalanceAudio()
+    setVoiceBalance(undefined)
 
     // Invalidate callbacks before stopping resources, since some browsers finish asynchronously.
     cloudGeneration.current++
@@ -156,7 +168,7 @@ export default function App() {
     cloudRecordingRef.current = null
     isCloudRecordingActive.current = false
     setShowConsentModal(false)
-  }, [stopTourAudio])
+  }, [stopTourAudio, stopBalanceAudio])
 
   useEffect(() => {
     let mounted = true
@@ -169,12 +181,11 @@ export default function App() {
       recognition.current?.cancel()
       speechToText.cancel()
       stopTourAudio(false)
-      textToSpeech.cancel()
-      cancelCloudTts()
+      stopBalanceAudio(false)
       cloudRecordingRef.current?.cancel('stale-session')
       uploadAbortRef.current?.abort()
     }
-  }, [stopTourAudio])
+  }, [stopTourAudio, stopBalanceAudio])
 
   useEffect(() => { document.documentElement.lang = locale }, [locale])
 
@@ -183,6 +194,7 @@ export default function App() {
       document.documentElement.toggleAttribute('data-inactive', document.hidden)
       if (document.hidden) {
         stopTourAudio()
+        stopBalanceAudio()
         if (capturing.current && recognition.current) {
           recognition.current.cancel()
           recognition.current = null
@@ -198,12 +210,15 @@ export default function App() {
       }
     }
     sync()
+    const onPageHide = () => cancelSpeech('hidden')
     document.addEventListener('visibilitychange', sync)
+    window.addEventListener('pagehide', onPageHide)
     return () => {
+      window.removeEventListener('pagehide', onPageHide)
       document.removeEventListener('visibilitychange', sync)
       document.documentElement.removeAttribute('data-inactive')
     }
-  }, [stopTourAudio, cancelSpeech])
+  }, [stopTourAudio, stopBalanceAudio, cancelSpeech])
 
   function changeLanguage(next: Locale) {
     if (next === locale) return
@@ -231,10 +246,8 @@ export default function App() {
 
   function playTour(index: number, languageCode: Locale) {
     stopTourAudio()
-    if (recognition.current || isCloudRecordingActive.current || document.hidden) return
-    playbackVersion.current++
-    textToSpeech.cancel()
-    setPlayback(undefined)
+    if (recognition.current || releasingCapture.current || isCloudRecordingActive.current || uploadAbortRef.current || document.hidden) return
+    stopBalanceAudio()
     const version = tourPlaybackVersion.current
     const step = tourSteps[index]
     void tourNarration.play(step, languageCode, onboarding(languageCode).steps[step][1]).then(result => {
@@ -298,53 +311,65 @@ export default function App() {
     }
   }
 
-  function speakBalance(transcript?: string, explicit = false, worksiteId?: string) {
-    const site = ledger?.employers.find(employer => employer.id === (worksiteId ?? ledger.activeId))
+  function showSiteBalance(transcript: string | undefined, named: boolean, siteId: string, voice?: VoiceOrigin) {
+    const site = ledger?.employers.find(employer => employer.id === siteId)
     if (!ledger || !site) {
       setFeedback({ status: 'error', message: 'chooseEmployer', transcript })
       return
     }
     const { balance } = totals(ledger, site.id)
     const template = balance === 0 ? t.settledReply : balance < 0 ? t.advanceReply : t.balanceReply
-    const label = worksiteId ? `${site.name} · ` : ''
+    const label = named ? `${site.name} · ` : ''
     const reply = label + template.replace('{amount}', money(Math.abs(balance), locale))
-    const narration = label + template.replace('{amount}', spokenMoney(Math.abs(balance), locale))
-    const version = ++playbackVersion.current
-    const balanceType = balance === 0 ? 'settled' : balance < 0 ? 'advance' : 'outstanding'
-    const paise = Math.abs(balance)
-    if (explicit) {
-      setFeedback({ status: 'idle' })
-      setPlayback('reading')
-    } else {
-      setFeedback({ status: 'success', transcript, reply })
-    }
+    setFeedback({ status: 'success', transcript, reply })
+    if (voice) speakVoiceAnswer(balanceAnswer(BigInt(balance), voice.locale, t, site.name), voice)
+  }
 
-    if (locale === 'hi-IN' || locale === 'ml-IN') {
-      void speakBalanceHybrid({ paise, balanceType }, locale, narration).then(result => {
+  function speakVoiceAnswer(answer: BalanceAnswer, origin: VoiceOrigin) {
+    setVoiceBalance(answer)
+    playAnswer(answer, 'answer', false, origin.released)
+  }
+
+  function playAnswer(answer: BalanceAnswer, area: PlaybackArea, replay: boolean, release?: Promise<boolean>) {
+    const version = ++playbackVersion.current
+    function start(released = true) {
+      if (version !== playbackVersion.current || document.hidden) return
+      if (!released) {
+        setPlayback({ area, message: 'tapToHearBalance' })
+        return
+      }
+      if (recognition.current || releasingCapture.current || isCloudRecordingActive.current || uploadAbortRef.current) return
+      stopTourAudio()
+      textToSpeech.cancel()
+      setPlayback({ area, message: 'reading' })
+      void speakBalanceHybrid(answer, answer.locale, answer.text, replay).then(result => {
         if (version !== playbackVersion.current || result === 'cancelled') return
-        let message: keyof Messages | undefined
-        if (result === 'unavailable') message = 'voiceUnavailable'
-        else if (result === 'failed') message = 'playbackError'
-        else if (result === 'cloud-quota') message = 'cloudTtsQuota'
-        else if (result === 'cloud-failed' || result === 'cloud-disabled') message = 'cloudTtsError'
-        if (explicit) setPlayback(message)
-        else if (message) setFeedback({ status: 'success', transcript, reply, message })
+        const message = result === 'blocked' ? 'tapToHearBalance' : result === 'unavailable' ? 'voiceUnavailable' :
+          result === 'failed' ? 'playbackError' : result === 'cloud-quota' ? 'cloudTtsQuota' :
+            result === 'cloud-failed' || result === 'cloud-disabled' ? 'cloudTtsError' : undefined
+        setPlayback(message ? { area, message } : undefined)
       })
-    } else {
-      void textToSpeech.speak(narration, locale).then(result => {
-        if (version !== playbackVersion.current || result === 'cancelled') return
-        const message = result === 'unavailable' ? 'voiceUnavailable' : result === 'failed' ? 'playbackError' : undefined
-        if (explicit) setPlayback(message)
-        else if (message) setFeedback({ status: 'success', transcript, reply, message })
-      })
+    }
+    if (release) void release.then(start)
+    else start()
+  }
+
+  function readCurrentWorksite() {
+    if (!ledger || lock.current || recognition.current || isCloudRecordingActive.current || uploadAbortRef.current) return
+    const site = ledger.employers.find(employer => employer.id === ledger.activeId)
+    if (site) {
+      const { balance } = totals(ledger, site.id)
+      playAnswer(balanceAnswer(BigInt(balance), locale, t, site.name), 'card', true, releasingCapture.current ?? undefined)
     }
   }
 
-  function handleCommand(command: string, source: 'typed' | 'speech') {
-    if (!ledger || lock.current) return
+  function handleCommand(command: string, voice?: VoiceOrigin) {
+    if (!ledger || lock.current || (voice && voice.locale !== locale)) return
     stopTourAudio()
+    stopBalanceAudio()
+    setVoiceBalance(undefined)
     const parsed = interpretIntent(command, { worksites: ledger.employers, activeWorksiteId: ledger.activeId })
-    const transcript = source === 'speech' ? parsed.original : undefined
+    const transcript = voice ? parsed.original : undefined
     const message = parsed.issue && clarification[parsed.issue]
     const reference = 'reference' in parsed ? parsed.reference : undefined
     if (parsed.intent === 'PAYMENT_NOT_RECEIVED') {
@@ -357,11 +382,11 @@ export default function App() {
     }
     if (parsed.intent === 'SELECT_WORKSITE' || parsed.intent === 'QUERY_WORKSITE_BALANCE') {
       const selecting = parsed.intent === 'SELECT_WORKSITE'
-      if (!selecting && parsed.worksiteId) speakBalance(transcript, false, reference ? parsed.worksiteId : undefined)
+      if (!selecting && parsed.worksiteId) showSiteBalance(transcript, Boolean(reference), parsed.worksiteId, voice)
       else if (ledger.employers.length) {
         cancelSpeech()
         setFeedback({ status: 'idle', transcript })
-        setSiteRequest({ scope: selecting ? 'select' : 'balance', siteId: parsed.worksiteId, message, transcript })
+        setSiteRequest({ scope: selecting ? 'select' : 'balance', siteId: parsed.worksiteId, message, transcript, voice })
       } else setFeedback({ status: 'error', message: 'chooseEmployer', transcript, editableCommand: parsed.original })
       return
     }
@@ -371,6 +396,9 @@ export default function App() {
         parsed.intent === 'GENERATE_WAGE_REPORT' ? 'statement' : 'reminder'
       const { month } = parsed.parameters
       openTool({ view, siteId: parsed.worksiteId, period: month ? { kind: 'month', month } : undefined }, transcript)
+      if (voice && view === 'overview' && !month) {
+        speakVoiceAnswer(balanceAnswer(worksiteOverview(ledger).owed, voice.locale, t), voice)
+      }
       return
     }
     const draft = draftFromIntent(parsed, ledger)
@@ -403,6 +431,7 @@ export default function App() {
 
     cancelSpeech()
     speechToText.cancel()
+    textToSpeech.prime()
     setFeedback({ status: 'starting', provider: 'cloud' })
     isCloudRecordingActive.current = true
     const generation = cloudGeneration.current
@@ -422,9 +451,10 @@ export default function App() {
       },
       stopped(blob) {
         if (generation !== cloudGeneration.current) return
+        const released = trackCaptureRelease(cloudRecordingRef.current?.released ?? Promise.resolve(false))
         cloudRecordingRef.current = null
         isCloudRecordingActive.current = false
-        void processCloudRecording(blob, locale as CloudSpeechLocale, trace)
+        void processCloudRecording(blob, locale as CloudSpeechLocale, released, trace)
       },
       failed(reason) {
         if (generation !== cloudGeneration.current) return
@@ -444,7 +474,7 @@ export default function App() {
       { stopReason, ...detail })))
   }
 
-  async function processCloudRecording(blob: Blob, language: CloudSpeechLocale, trace?: ReturnType<typeof cloudSpeechTrace>) {
+  async function processCloudRecording(blob: Blob, language: CloudSpeechLocale, released: Promise<boolean>, trace?: ReturnType<typeof cloudSpeechTrace>) {
     setFeedback({ status: 'processing', provider: 'cloud' })
     const controller = new AbortController()
     uploadAbortRef.current = controller
@@ -462,7 +492,7 @@ export default function App() {
     trace?.(result.status === 'transcript' ? 'transcription-completed' : 'transcription-failed', 'closed', details)
 
     if (result.status === 'transcript') {
-      handleCommand(result.text, 'speech')
+      handleCommand(result.text, { locale: language, released })
     } else {
       const errorKeyMap: Record<string, keyof Messages> = {
         quota: 'cloudQuota', disabled: 'cloudDisabled', timeout: 'cloudTimeout',
@@ -474,6 +504,14 @@ export default function App() {
   }
 
   // --- UNIFIED CENTRAL MICROPHONE HANDLER ---
+
+  function trackCaptureRelease(released: Promise<boolean>) {
+    releasingCapture.current = released
+    void released.then(() => {
+      if (releasingCapture.current === released) releasingCapture.current = null
+    })
+    return released
+  }
 
   function toggleCentralMicrophone() {
     // 1. If currently listening via either provider, clicking the mic stops recording
@@ -515,6 +553,7 @@ export default function App() {
     }
 
     cancelSpeech()
+    textToSpeech.prime()
     setFeedback({ status: 'starting', provider: 'browser' })
     recognition.current = speechToText.listen(locale, {
       started: () => {
@@ -524,9 +563,10 @@ export default function App() {
       sound: active => setFeedback(previous => previous.status === 'listening' ? { ...previous, sound: active } : previous),
       processing: () => setFeedback({ status: 'processing', provider: 'browser' }),
       recognized: transcript => {
+        const released = trackCaptureRelease(recognition.current?.released ?? Promise.resolve(false))
         recognition.current = null
         capturing.current = false
-        handleCommand(transcript, 'speech')
+        handleCommand(transcript, { locale, released })
       },
       failed: message => {
         recognition.current = null
@@ -605,6 +645,10 @@ export default function App() {
 
   const employerName = ledger?.employers.find(employer => employer.id === editor?.draft.employerId)?.name ?? ''
 
+  const balanceReplay = voiceBalance && <BalanceReplay t={t}
+    status={playback?.area === 'answer' ? playback.message : undefined}
+    onSpeak={() => playAnswer(voiceBalance, 'answer', true, releasingCapture.current ?? undefined)} />
+
   return <>
     <AppHeader locale={locale} t={t} onLanguage={changeLanguage} />
     <main className="shell main-content">
@@ -622,7 +666,8 @@ export default function App() {
         micBlocked={locale === 'ml-IN' && malayalamSpeechBlocked && !useCloud}
         onMic={toggleCentralMicrophone}
         onCancel={() => { cancelSpeech(); setFeedback({ status: 'idle' }) }}
-        onCommand={command => handleCommand(command, 'typed')}
+        onCommand={handleCommand}
+        balanceReplay={voiceBalance?.scope === 'site' && feedback.reply ? balanceReplay : undefined}
         tourLabel={ledger && tourIndex === null ? onboarding(locale).restart : undefined} onTour={startTour}
         showConsent={showConsentModal}
         onAcceptConsent={handleAcceptConsent}
@@ -634,8 +679,8 @@ export default function App() {
         <div className="wage-summary">
           <EmployerCard t={t} locale={locale} ledger={ledger} ready={!saving} onSelect={id => void selectEmployer(id)}
             onAdd={() => openManual('employer')} />
-          <WageBalance t={t} locale={locale} ledger={ledger} employerId={ledger.activeId} playback={playback}
-            onSpeak={() => { if (!lock.current) { cancelSpeech(); speakBalance(undefined, true) } }} />
+          <WageBalance t={t} locale={locale} ledger={ledger} employerId={ledger.activeId} playback={playback?.area === 'card' ? playback.message : undefined}
+            onSpeak={readCurrentWorksite} />
         </div>
         <div className="activity-column">
           <ManualActions t={t} ready={Boolean(ledger.activeId) && !saving} onAction={openManual} />
@@ -682,15 +727,16 @@ export default function App() {
         onCancel={() => setSiteRequest(undefined)} onChoose={id => {
           setSiteRequest(undefined)
           if (siteRequest.scope === 'select') void selectEmployer(id)
-          else speakBalance(siteRequest.transcript, false, id)
+          else showSiteBalance(siteRequest.transcript, true, id, siteRequest.voice)
         }} />
     </ToolDialog>}
-    {tool && ledger && <ToolDialog title={w[tool.view]} closeLabel={t.closeDialog} busy={saving} onClose={() => setTool(undefined)}>
+    {tool && ledger && <ToolDialog title={w[tool.view]} closeLabel={t.closeDialog} busy={saving} onClose={() => { stopBalanceAudio(); setVoiceBalance(undefined); setTool(undefined) }}>
       {feedback.transcript && <p className="dialog-transcript"><span>{t.heard}</span>{feedback.transcript}</p>}
+      {tool.view === 'overview' && voiceBalance?.scope === 'total' && balanceReplay}
       {tool.view === 'backup' ? <BackupPanel locale={locale} t={t} w={w} saving={saving}
         onRead={ledgerStore.read} onRestore={restoreBackup} /> :
         <WageReports key={`${tool.view}:${tool.siteId ?? ''}`} view={tool} ledger={ledger} locale={locale}
-          onStatement={(siteId, period) => setTool({ view: 'statement', siteId, period })} />}
+          onStatement={(siteId, period) => { stopBalanceAudio(); setVoiceBalance(undefined); setTool({ view: 'statement', siteId, period }) }} />}
     </ToolDialog>}
   </>
 }

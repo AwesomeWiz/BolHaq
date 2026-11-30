@@ -22,12 +22,13 @@ export function selectVoice<T extends { lang: string }>(voices: readonly T[], lo
     voices.find(voice => languageTag(voice.lang).split('-')[0] === language)
 }
 
-export function spokenMoney(paise: number, locale: Locale) {
+export function spokenMoney(paise: number | bigint, locale: Locale) {
   if (locale !== 'ml-IN') return money(paise, locale)
   // Give the Malayalam voice currency words and plain digits rather than a
   // currency symbol and Indian grouping punctuation.
-  const rupees = Math.floor(paise / 100)
-  const cents = paise % 100
+  const amount = BigInt(paise)
+  const rupees = amount / 100n
+  const cents = amount % 100n
   return cents ? `${rupees} രൂപ, ${cents} പൈസ` : `${rupees} രൂപ`
 }
 
@@ -120,18 +121,21 @@ export const textToSpeech = createTextToSpeech(
 // Hybrid TTS: browser first, Bulbul cloud fallback
 // ---------------------------------------------------------------------------
 
-export type HybridPlayResult = PlaybackResult | 'cloud-spoken' | 'cloud-quota' | 'cloud-disabled' | 'cloud-failed'
+export type HybridPlayResult = PlaybackResult | 'cloud-spoken' | 'cloud-quota' | 'cloud-disabled' | 'cloud-failed' | 'blocked'
 
 export interface BalancePlayRequest {
-  paise: number
+  paise: number | bigint
   balanceType: BalanceType
 }
 
 let cloudAbortController: AbortController | undefined
+let blockedBalance: { key: string; clip: Extract<Awaited<ReturnType<typeof fetchBalanceAudio>>, { status: 'audio' }> } | undefined
 
 export function cancelCloudTts() {
   cloudAbortController?.abort()
   cloudAbortController = undefined
+  blockedBalance?.clip.revoke()
+  blockedBalance = undefined
 }
 
 /**
@@ -144,42 +148,50 @@ export async function speakBalanceHybrid(
   request: BalancePlayRequest,
   locale: Locale,
   spokenText: string,
+  replay = false,
 ): Promise<HybridPlayResult> {
-  // Cancel any previous cloud TTS.
+  const key = `${locale}:${request.paise}:${request.balanceType}`
+  const cached = replay && blockedBalance?.key === key ? blockedBalance.clip : undefined
+  if (cached) blockedBalance = undefined
   cancelCloudTts()
-
-  // 1. Browser TTS attempt.
-  const browserResult = await textToSpeech.speak(spokenText, locale)
-  if (browserResult === 'spoken' || browserResult === 'cancelled') return browserResult
-
-  // 2. Cloud fallback only for hi-IN / ml-IN.
-  if (locale !== 'hi-IN' && locale !== 'ml-IN') {
-    return browserResult === 'unavailable' ? 'unavailable' : 'failed'
-  }
-
-  // 3. Try Bulbul.
   const controller = new AbortController()
   cloudAbortController = controller
 
-  const cloudResult = await fetchBalanceAudio(
-    { locale, paise: request.paise, balanceType: request.balanceType },
-    controller.signal,
-  )
+  try {
+    // A cached clip can start inside the replay button's user gesture.
+    if (cached) return await playClip(cached)
 
-  if (controller.signal.aborted) return 'cancelled'
-  cloudAbortController = undefined
+    const browserResult = await textToSpeech.speak(spokenText, locale)
+    if (controller.signal.aborted) return 'cancelled'
+    if (browserResult === 'spoken' || browserResult === 'cancelled') return browserResult
+    if (locale !== 'hi-IN' && locale !== 'ml-IN') return browserResult
 
-  if (cloudResult.status === 'error') {
-    const code = cloudResult.code
-    if (code === 'quota') return 'cloud-quota'
-    if (code === 'disabled') return 'cloud-disabled'
+    const paise = Number(request.paise)
+    if (!Number.isSafeInteger(paise)) return 'cloud-failed'
+    const cloudResult = await fetchBalanceAudio({ ...request, paise, locale }, controller.signal)
+    if (cloudResult.status === 'audio') return await playClip(cloudResult)
+    if (controller.signal.aborted) return 'cancelled'
+    if (cloudResult.code === 'quota') return 'cloud-quota'
+    if (cloudResult.code === 'disabled') return 'cloud-disabled'
     return 'cloud-failed'
+  } catch {
+    return controller.signal.aborted ? 'cancelled' : 'failed'
+  } finally {
+    if (cloudAbortController === controller) cloudAbortController = undefined
   }
 
-  // Play the returned audio blob URL.
-  const played = await playAudioUrl(cloudResult.url, controller.signal)
-  cloudResult.revoke()
-  if (played === 'spoken') return 'cloud-spoken'
-  if (played === 'cancelled') return 'cancelled'
-  return 'cloud-failed'
+  async function playClip(clip: NonNullable<typeof blockedBalance>['clip']): Promise<HybridPlayResult> {
+    try {
+      const played = await playAudioUrl(clip.url, controller.signal)
+      if (controller.signal.aborted) return 'cancelled'
+      if (played === 'blocked') {
+        blockedBalance = { key, clip }
+        return 'blocked'
+      }
+      if (played === 'spoken') return 'cloud-spoken'
+      return played === 'cancelled' ? 'cancelled' : 'cloud-failed'
+    } finally {
+      if (blockedBalance?.clip !== clip) clip.revoke()
+    }
+  }
 }
