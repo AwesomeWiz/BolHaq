@@ -8,6 +8,7 @@ import { applyConfirmed } from '../domain/ledger'
 import { dateLabel, languages } from '../locales'
 import type { Locale } from '../locales'
 import { en } from '../locales/en'
+import { wageTools } from '../locales/wageTools'
 import { ledgerStore } from '../services/storage'
 import { reportLedger } from './fixtures/reportLedger'
 import { attendance, contractorPayment, noPayment } from './fixtures/naturalCommandHotfix'
@@ -16,8 +17,12 @@ const today = '2026-11-27'
 const yesterday = '2026-11-26'
 const messages = (locale: Locale) => languages.find(language => language.code === locale)!.messages
 
-function setup(locale: Locale = 'en-IN', duplicate = false) {
+function setup(locale: Locale = 'en-IN', duplicate = false, withKottayam = false, outstanding = false) {
   let data = reportLedger()
+  if (outstanding) data = { ...data, payments: data.payments.filter(payment => payment.id !== 'b-advance') }
+  if (withKottayam) data = { ...applyConfirmed(data, {
+    kind: 'employer', id: 'ktm', name: 'കോട്ടയം സൈറ്റ്', rate: 80_000, description: '',
+  }, 'ktm'), activeId: data.activeId }
   if (duplicate) data = { ...data, employers: [
     ...data.employers, { ...data.employers[1], id: 'b2', description: 'Night shift' },
   ] }
@@ -41,11 +46,14 @@ function fakeRecognition() {
   class Recognition {
     static current?: Recognition
     onstart?: () => void
+    onerror?: (reason: { error: string }) => void
     onresult?: (event: { results: { transcript: string }[][] }) => void
     start() { Recognition.current = this; this.onstart?.() }
   }
   vi.stubGlobal('SpeechRecognition', Recognition)
-  return (transcript: string) => act(() => Recognition.current?.onresult?.({ results: [[{ transcript }]] }))
+  return Object.assign((transcript: string) => act(() => Recognition.current?.onresult?.({ results: [[{ transcript }]] })), {
+    fail: (error: string) => act(() => Recognition.current?.onerror?.({ error })),
+  })
 }
 
 async function typeCommand(user: ReturnType<typeof userEvent.setup>, command: string, t = en) {
@@ -203,6 +211,170 @@ it.each([
   expect(screen.getByText(t.paymentNotReceived)).toBeTruthy()
   expect(screen.queryByText(t.clarifyPaymentState)).toBeNull()
   expect(screen.queryByRole('dialog')).toBeNull()
+  expect(confirm).not.toHaveBeenCalled()
+})
+
+function fakeCloud() {
+  class Recorder {
+    static isTypeSupported = () => true
+    state = 'inactive'
+    onstart?: () => void
+    onstop?: () => void
+    ondataavailable?: (event: { data: Blob }) => void
+    start() { this.state = 'recording'; this.onstart?.() }
+    stop() {
+      this.state = 'inactive'
+      this.ondataavailable?.({ data: new Blob(['sample']) })
+      this.onstop?.()
+    }
+  }
+  vi.stubGlobal('MediaRecorder', Recorder)
+  vi.stubGlobal('navigator', {
+    userAgent: 'Android Chrome', platform: 'Linux armv8l',
+    mediaDevices: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }) },
+  })
+  localStorage.setItem('bolhaq-cloud-speech-consent', 'granted')
+  const upload = vi.fn<typeof fetch>()
+  vi.stubGlobal('fetch', upload)
+  return upload
+}
+
+const reminder = 'ബാക്കി കൂലി ചോദിക്കാൻ ഒരു മെസ്സേജ് തയ്യാറാക്കു.'
+const halfDay = 'ഇന്നലെ കോട്ടയം സൈറ്റിൽ അര ദിവസം ജോലി ചെയ്തു.'
+
+for (const source of ['typed', 'browser', 'cloud'] as const) {
+  it(`opens the Malayalam reminder via ${source} without writing or switching sites`, async () => {
+    const emit = fakeRecognition()
+    const upload = source === 'cloud' ? fakeCloud() : undefined
+    upload?.mockResolvedValue(Response.json({ transcript: reminder }))
+    const { user, t, confirm, select } = setup('ml-IN', false, false, true)
+    const w = wageTools('ml-IN')
+    if (source === 'typed') await typeCommand(user, reminder, t)
+    else {
+      await user.click(await screen.findByRole('button', { name: t.tap }))
+      if (source === 'browser') emit(reminder)
+      else {
+        emit.fail('service-not-allowed')
+        await user.click(await screen.findByRole('button', { name: t.stop }))
+      }
+    }
+    const dialog = within(await screen.findByRole('dialog', { name: w.reminder }))
+    if (source !== 'typed') expect(dialog.getByText(reminder)).toBeTruthy()
+    const preview = dialog.getByRole<HTMLTextAreaElement>('textbox', { name: w.messagePreview })
+    expect(preview.value).toContain('कलूर Site')
+    expect(preview.value).toMatch(/[\u0d00-\u0d7f]/u)
+    await user.click(dialog.getByRole('button', { name: t.closeDialog }))
+    expect(confirm).not.toHaveBeenCalled()
+    expect(select).not.toHaveBeenCalled()
+    if (upload) expect(upload).toHaveBeenCalledOnce()
+  })
+}
+
+it.each(['add work site ABC construction at 200 rupees per day', 'add worksite ABC construction at 200 rs per day'])(
+  'prefills editable worksite confirmation from browser transcript %s', async original => {
+    const emit = fakeRecognition()
+    const { user, confirm } = setup()
+    await user.click(await screen.findByRole('button', { name: en.tap }))
+    emit(original)
+    const review = within(await screen.findByRole('dialog', { name: en.addEmployer }))
+    expect(review.getByRole<HTMLInputElement>('textbox', { name: en.name }).value).toBe('ABC construction')
+    expect(review.getByRole<HTMLInputElement>('textbox', { name: en.wageInput }).value).toBe('200')
+    expect(review.getByText(original)).toBeTruthy()
+    await user.click(review.getByRole('button', { name: en.cancel }))
+    expect(confirm).not.toHaveBeenCalled()
+  },
+)
+
+it.each(['typed', 'browser'] as const)('prefills the exact dated Hindi payment via %s', async source => {
+  const emit = fakeRecognition()
+  const original = 'मुझे कल 500 रुपये मिले'
+  const { user, t, confirm } = setup('hi-IN')
+  if (source === 'typed') await typeCommand(user, original, t)
+  else {
+    await user.click(await screen.findByRole('button', { name: t.tap }))
+    emit(original)
+  }
+  const review = within(await screen.findByRole('dialog', { name: t.payment }))
+  expect(review.getByRole<HTMLInputElement>('textbox', { name: t.amount }).value).toBe('500')
+  expect(review.getByText(dateLabel(yesterday, 'hi-IN'))).toBeTruthy()
+  expect(review.getByText('कलूर Site')).toBeTruthy()
+  if (source === 'browser') expect(review.getByText(original)).toBeTruthy()
+  await user.click(review.getByRole('button', { name: t.cancel }))
+  expect(confirm).not.toHaveBeenCalled()
+})
+
+it('prefills a whole-day count and named Malayalam worksite in the same dialog', async () => {
+  const emit = fakeRecognition()
+  const original = 'ഇന്നലെ കോട്ടയം സൈറ്റിൽ രണ്ട് ദിവസം ജോലി ചെയ്തു.'
+  const { user, t, confirm } = setup('ml-IN', false, true)
+  await user.click(await screen.findByRole('button', { name: t.tap }))
+  emit(original)
+  const review = within(await screen.findByRole('dialog', { name: t.work }))
+  expect(review.getByRole<HTMLInputElement>('textbox', { name: t.days }).value).toBe('2')
+  expect(review.getByText(original)).toBeTruthy()
+  expect(review.getByText('കോട്ടയം സൈറ്റ്')).toBeTruthy()
+  expect(review.getByText(dateLabel(yesterday, 'ml-IN'))).toBeTruthy()
+  await user.click(review.getByRole('button', { name: t.cancel }))
+  expect(confirm).not.toHaveBeenCalled()
+})
+
+it('prefills date and named site after switching to Malayalam and gives an editable whole-day clarification', async () => {
+  const emit = fakeRecognition()
+  const { user, confirm } = setup('en-IN', false, true)
+  const t = messages('ml-IN')
+  await user.click(await screen.findByRole('button', { name: 'Language: English' }))
+  await user.click(screen.getByRole('option', { name: 'മലയാളം' }))
+  await user.click(screen.getByRole('button', { name: t.tap }))
+  emit(halfDay)
+  const dialog = screen.getByRole('dialog', { name: t.work })
+  const review = within(dialog)
+  expect(review.getByText(halfDay)).toBeTruthy()
+  expect(review.getByText(t.clarifyWholeDays)).toBeTruthy()
+  expect(review.getByText('കോട്ടയം സൈറ്റ്')).toBeTruthy()
+  expect(review.getByLabelText<HTMLInputElement>(t.date).value).toBe(yesterday)
+  expect(review.queryByRole('button', { name: t.confirm })).toBeNull()
+  const dayInput = review.getByRole<HTMLInputElement>('textbox', { name: t.days })
+  expect(dayInput.value).toBe('')
+  await user.type(dayInput, '2')
+  await user.click(review.getByRole('button', { name: t.review }))
+  expect(review.getByRole<HTMLInputElement>('textbox', { name: t.days }).value).toBe('2')
+  expect(review.getByText(dateLabel(yesterday, 'ml-IN'))).toBeTruthy()
+  await user.click(review.getByRole('button', { name: t.cancel }))
+  expect(confirm).not.toHaveBeenCalled()
+})
+
+it('isolates repeated Malayalam cloud uploads across language changes and cancels without another upload', async () => {
+  const emit = fakeRecognition()
+  const upload = fakeCloud()
+  const finish = Array.from({ length: 2 }, () => {
+    let resolve!: (value: Response) => void
+    const promise = new Promise<Response>(done => { resolve = done })
+    upload.mockImplementationOnce(() => promise)
+    return resolve
+  })
+  const { user, t, confirm } = setup('ml-IN')
+  await user.click(await screen.findByRole('button', { name: t.tap }))
+  emit.fail('service-not-allowed')
+  await user.click(await screen.findByRole('button', { name: t.stop }))
+  const first = upload.mock.calls[0][1]?.signal
+  await user.click(screen.getByRole('button', { name: /മലയാളം/ }))
+  await user.click(screen.getByRole('option', { name: 'हिंदी' }))
+  expect(first?.aborted).toBe(true)
+  await user.click(screen.getByRole('button', { name: /हिंदी/ }))
+  await user.click(screen.getByRole('option', { name: 'മലയാളം' }))
+  await user.click(screen.getByRole('button', { name: t.tap }))
+  await user.click(await screen.findByRole('button', { name: t.stop }))
+  expect(upload).toHaveBeenCalledTimes(2)
+  await act(async () => finish[0](Response.json({ transcript: 'എനിക്ക് 500 രൂപ കിട്ടി' })))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await user.click(screen.getByRole('button', { name: t.cancel }))
+  expect(upload.mock.calls[1][1]?.signal?.aborted).toBe(true)
+  await act(async () => finish[1](Response.json({ transcript: 'എനിക്ക് 600 രൂപ കിട്ടി' })))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await user.click(screen.getByRole('button', { name: t.tap }))
+  await screen.findByRole('button', { name: t.stop })
+  await user.click(screen.getByRole('button', { name: t.cancel }))
+  expect(upload).toHaveBeenCalledTimes(2)
   expect(confirm).not.toHaveBeenCalled()
 })
 

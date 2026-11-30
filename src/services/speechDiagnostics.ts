@@ -1,4 +1,5 @@
 import type { Locale } from '../locales'
+import type { RecordingEvent, StopReason } from './cloudRecording'
 
 export type RecognitionAPI = 'standard' | 'webkit' | 'unavailable'
 export type SpeechPhase = 'starting' | 'listening' | 'processing' | 'finishing' | 'closed'
@@ -6,12 +7,13 @@ export type SpeechPhase = 'starting' | 'listening' | 'processing' | 'finishing' 
 type EventName = 'request' | 'start' | 'audiostart' | 'soundstart' | 'speechstart' | 'audioend' | 'speechend' | 'result' |
   'nomatch' | 'error' | 'end' | 'cancel' | 'timeout' | 'close'
 type TraceEntry = {
-  event: EventName
+  event: EventName | RecordingEvent | 'transcription-requested' | 'transcription-completed' | 'transcription-failed' | 'transcription-cancelled'
   session: number
   interfaceLocale: Locale
   requestedLocale: Locale
   phase: SpeechPhase
-  api: RecognitionAPI
+  api: RecognitionAPI | 'cloud'
+  stopReason?: StopReason
   transcriptReturned?: boolean
   errorCode?: string
   errorMessage?: string
@@ -31,6 +33,14 @@ export function recordSpeechEvent(entry: TraceEntry) {
   // Diagnostic history is capped, in memory only, and never includes result text.
   entries = [...entries.slice(-47), { ...entry, time: new Date().toISOString().slice(11, 23) }]
   listeners.forEach(listener => listener())
+}
+
+let cloudSession = 0
+
+export function cloudSpeechTrace(locale: Locale) {
+  const session = ++cloudSession
+  return (event: TraceEntry['event'], phase: SpeechPhase, detail?: Pick<TraceEntry, 'stopReason' | 'errorCode' | 'transcriptReturned'>) =>
+    recordSpeechEvent({ event, phase, session, api: 'cloud', interfaceLocale: locale, requestedLocale: locale, ...detail })
 }
 
 export function subscribeSpeechDiagnostics(listener: () => void) {

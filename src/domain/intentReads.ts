@@ -1,4 +1,5 @@
 import { monthForName } from './reportCommands'
+import { worksiteNoun } from './transcript'
 
 export type ReadSlots =
   | { intent: 'SELECT_WORKSITE' | 'QUERY_WORKSITE_BALANCE'; parameters: Record<string, never>; reference?: string }
@@ -40,7 +41,7 @@ function reportSite(text: string, today: string) {
 }
 
 export function readCommand(text: string, today: string): ReadSlots | undefined {
-  const switchEnglish = /^(?:switch to|select|choose|change to)(?: (?:the )?(?:worksite|site|employer))?(?: (.+))?$/iu.exec(text)
+  const switchEnglish = new RegExp(`^(?:switch to|select|choose|change to)(?: (?:the )?(?:${worksiteNoun}|site|employer))?(?: (.+))?$`, 'iu').exec(text)
   const switchHindi = /^(?:(?:कार्यस्थल|जगह) )?(.+?) (?:चुनो|चुनें|चुनिए)$/u.exec(text)
   const switchMalayalam = /^(.+?)(?: ജോലിസ്ഥലത്തേക്ക് മാറൂ| തിരഞ്ഞെടുക്കൂ| തെരഞ്ഞെടുക്കൂ)$/u.exec(text)
   const selection = switchEnglish ?? switchHindi ?? switchMalayalam

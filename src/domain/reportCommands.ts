@@ -1,3 +1,5 @@
+import { allWorksites } from './transcript'
+
 export type ReportRequest =
   | { view: 'statement' | 'reminder'; worksiteName?: string; month?: string }
   | { view: 'overview'; month?: string }
@@ -12,7 +14,7 @@ export function monthForName(name: string, today: string) {
 }
 
 function isAggregateBalance(command: string) {
-  const english = /^(?:show (?:my )?(?:total|all) (?:pending|unpaid|outstanding) wages|how much payment is pending|how much am i (?:owed|old) across all worksites)$/i
+  const english = new RegExp(`^(?:show (?:my )?(?:total|all) (?:pending|unpaid|outstanding) wages|how much payment is pending|how much am i (?:owed|old) across all ${allWorksites})$`, 'i')
   const hindi = /^(?:मेरी कुल (?:बाकी|बकाया) मज़?दूरी (?:कितनी है|बताओ)|कुल कितनी मज़?दूरी (?:बाकी|बकाया) है|मुझे कुल कितने पैसे मिलने बाकी हैं|सभी (?:काम की जगहों|कार्यस्थलों) का हिसाब दिखाओ)$/u
   if (english.test(command) || hindi.test(command)) return true
 
@@ -20,6 +22,8 @@ function isAggregateBalance(command: string) {
   const malayalam = command.replace(/\u0d4d[\u200c\u200d]/gu, '\u0d4d')
   return /^(?:(?:(?:എന്റെ|എൻറെ) )?(?:[ആआ]കെ|മൊത്തം) ബാക്കി കൂലി (?:എത്ര(?:യാണ്)?|കാണിക്കൂ)|എനിക്ക് (?:[ആआ]കെ|മൊത്തം) എത്ര കൂലി (?:കിട്ടാനുണ്ട|ബാക്കിയുണ്ട)(?:്|ു്?)|എല്ലാ ജോലിസ്ഥലങ്ങളിലെയും കണക്ക് കാണിക്കൂ)$/u.test(malayalam)
 }
+
+const malayalamReminder = /^(?:എനിക്ക് )?(?:(?:ബാക്കി|കിട്ടാനുള്ള|കുടിശ്ശിക) (?:കൂലി|പൈസ|പണം) ചോദിക്കാൻ|(?:ബാക്കി|കിട്ടാനുള്ള|കുടിശ്ശിക) (?:കൂലിക്ക്|പൈസയ്ക്ക്|പണത്തിന്)) (?:ഒരു )?(?:മെ(?:സ്)?സേജ്|സന്ദേശം|റിമൈൻഡർ|message|reminder) (?:തയ്യാറാക്ക(?:ൂ|ു|ണം|ുക)|എഴുതൂ|ഉണ്ടാക്കൂ)$/iu
 
 export function reportCommand(command: string, today: string): ReportRequest | undefined {
   const currentMonth = today.slice(0, 7)
@@ -36,7 +40,7 @@ export function reportCommand(command: string, today: string): ReportRequest | u
     if (value) return { view: 'statement', month: value }
   }
 
-  if (/^(?:prepare a payment reminder|बाकी मज[़]?दूरी के लिए संदेश बनाओ|ബാക്കി കൂലി ചോദിക്കാൻ ഒരു മെസേജ് തയ്യാറാക്കൂ)$/iu.test(command)) {
+  if (/^(?:prepare a payment reminder|बाकी मज[़]?दूरी के लिए संदेश बनाओ)$/iu.test(command) || malayalamReminder.test(command)) {
     return { view: 'reminder' }
   }
   const reminder = /^(?:prepare a payment reminder for (.+)|ask (.+) for my remaining wages)$/i.exec(command)

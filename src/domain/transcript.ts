@@ -1,5 +1,9 @@
 import { localDate, normalizeDigits, validDate } from './ledger'
 
+// Match the compound only in command slots. Captured names keep their original spelling.
+export const worksiteNoun = String.raw`work[ -]?site`
+export const allWorksites = String.raw`${worksiteNoun}s`
+
 export function normalizeTranscript(transcript: string) {
   return normalizeDigits(transcript)
     .replace(/[‘’]/gu, "'")

@@ -11,7 +11,7 @@ import { normalizeTranscript } from './transcript'
 
 export type MissingSlot = 'amount' | 'days' | 'rate' | 'date' | 'name' | 'worksite'
 export type InterpretationStatus = 'understood' | 'missing' | 'ambiguous' | 'unsupported'
-export type InterpretationIssue = 'amount' | 'details' | 'worksite' | 'worksiteAmbiguous' | 'paymentState' | 'oneAction'
+export type InterpretationIssue = 'amount' | 'details' | 'worksite' | 'worksiteAmbiguous' | 'paymentState' | 'oneAction' | 'wholeDays'
 type Unknown = { intent: 'UNKNOWN'; parameters: Record<string, never> }
 type Detected = WriteSlots | ReadSlots | Unknown | { intent: 'PAYMENT_NOT_RECEIVED'; parameters: Record<string, never> }
 
@@ -110,6 +110,11 @@ function finalize(detected: Detected, original: string, context: IntentContext, 
   if (needsSite && context.worksites) {
     if (reference) {
       const candidates = matchingWorksites(context.worksites, reference)
+      if (detected.intent === 'RECORD_WORK' && detected.worksiteAlias) {
+        for (const site of matchingWorksites(context.worksites, detected.worksiteAlias)) {
+          if (!candidates.some(candidate => candidate.id === site.id)) candidates.push(site)
+        }
+      }
       if (candidates.length === 1) worksiteId = candidates[0].id
       else {
         missing.push('worksite')
@@ -128,6 +133,7 @@ function finalize(detected: Detected, original: string, context: IntentContext, 
   const ambiguous = ('ambiguous' in detected && detected.ambiguous) || missing.includes('date') || issue === 'worksiteAmbiguous'
   const status = detected.intent === 'UNKNOWN' ? (issue ? 'ambiguous' : 'unsupported') : ambiguous ? 'ambiguous' :
     missing.length ? 'missing' : 'understood'
+  if (detected.intent === 'RECORD_WORK' && detected.fractionalDays) issue = 'wholeDays'
   return { ...detected, original, status, missing, issue: issue ?? (missing.includes('amount') ? 'amount' :
     status === 'missing' || status === 'ambiguous' ? 'details' : undefined),
     worksiteId, requiresConfirmation: writes.has(detected.intent) || detected.intent === 'SELECT_WORKSITE' }

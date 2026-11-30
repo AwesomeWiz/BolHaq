@@ -5,7 +5,7 @@ import { EntryDialog } from './components/EntryDialog'
 import { BackupPanel } from './components/BackupPanel'
 import { GuidedTour, VoiceGuide } from './components/VoiceGuide'
 import { SpeechDiagnostics } from './components/SpeechDiagnostics'
-import { speechDebugEnabled } from './services/speechDiagnostics'
+import { cloudSpeechTrace, speechDebugEnabled } from './services/speechDiagnostics'
 import { VoicePanel } from './components/VoicePanel'
 import { ToolDialog } from './components/ToolDialog'
 import { WageReports } from './components/WageReports'
@@ -33,6 +33,7 @@ import {
 import {
   cloudSpeechAvailable, startCloudRecording, supportedMimeType, transcribeBlob,
 } from './services/cloudSpeech'
+import type { StopReason } from './services/cloudRecording'
 import type { CloudSpeechLocale } from './services/cloudSpeech'
 import { ledgerStore } from './services/storage'
 
@@ -92,7 +93,7 @@ function shouldRouteToCloud(locale: Locale, isServiceBlocked: boolean): boolean 
 type ToolView = ReportView | { view: 'backup' }
 type SiteRequest = { scope: 'select' | 'balance'; siteId?: string; message?: keyof Messages; transcript?: string }
 const clarification: Record<InterpretationIssue, keyof Messages> = {
-  amount: 'clarifyAmount', details: 'clarify', worksite: 'clarifyWorksite',
+  amount: 'clarifyAmount', details: 'clarify', worksite: 'clarifyWorksite', wholeDays: 'clarifyWholeDays',
   worksiteAmbiguous: 'clarifyDuplicateWorksite', paymentState: 'clarifyPaymentState', oneAction: 'clarifyOneAction',
 }
 
@@ -120,7 +121,8 @@ export default function App() {
   const playbackVersion = useRef(0)
   const recognition = useRef<ReturnType<typeof speechToText.listen> | null>(null)
   const capturing = useRef(false)
-  const cloudRecordingRef = useRef<{ stop(): void; cancel(): void } | null>(null)
+  const cloudRecordingRef = useRef<ReturnType<typeof startCloudRecording> | null>(null)
+  const cloudGeneration = useRef(0)
   const uploadAbortRef = useRef<AbortController | null>(null)
   const isCloudRecordingActive = useRef(false)
 
@@ -136,7 +138,7 @@ export default function App() {
     if (clearStatus) setTourPlayback(undefined)
   }, [])
 
-  const cancelSpeech = useCallback(() => {
+  const cancelSpeech = useCallback((reason: StopReason = 'user-cancel') => {
     stopTourAudio()
     recognition.current?.cancel()
     recognition.current = null
@@ -146,10 +148,11 @@ export default function App() {
     cancelCloudTts()
     setPlayback(undefined)
 
-    // Cancel cloud recording & upload
+    // Invalidate callbacks before stopping resources, since some browsers finish asynchronously.
+    cloudGeneration.current++
     uploadAbortRef.current?.abort()
     uploadAbortRef.current = null
-    cloudRecordingRef.current?.cancel()
+    cloudRecordingRef.current?.cancel(reason)
     cloudRecordingRef.current = null
     isCloudRecordingActive.current = false
     setShowConsentModal(false)
@@ -168,7 +171,7 @@ export default function App() {
       stopTourAudio(false)
       textToSpeech.cancel()
       cancelCloudTts()
-      cloudRecordingRef.current?.cancel()
+      cloudRecordingRef.current?.cancel('stale-session')
       uploadAbortRef.current?.abort()
     }
   }, [stopTourAudio])
@@ -186,8 +189,10 @@ export default function App() {
           capturing.current = false
           setFeedback({ status: 'error', message: 'speechInterrupted' })
         }
-        if (isCloudRecordingActive.current) {
-          cancelSpeech()
+        // The recorder handles visibility after capture starts. A native permission
+        // prompt can hide the page while stream acquisition is pending.
+        if (uploadAbortRef.current) {
+          cancelSpeech('hidden')
           setFeedback({ status: 'error', message: 'speechInterrupted' })
         }
       }
@@ -202,7 +207,7 @@ export default function App() {
 
   function changeLanguage(next: Locale) {
     if (next === locale) return
-    cancelSpeech()
+    cancelSpeech('language-change')
     speechToText.cancel()
     setLocale(next)
     if (tourIndex !== null) playTour(tourIndex, next)
@@ -397,44 +402,59 @@ export default function App() {
     }
 
     cancelSpeech()
+    speechToText.cancel()
     setFeedback({ status: 'starting', provider: 'cloud' })
     isCloudRecordingActive.current = true
+    const generation = cloudGeneration.current
+    const trace = import.meta.env.DEV ? cloudSpeechTrace(locale) : undefined
 
     cloudRecordingRef.current = startCloudRecording(mimeType, {
       started() {
+        if (generation !== cloudGeneration.current) return
         setFeedback({ status: 'listening', startedAt: Date.now(), provider: 'cloud' })
       },
       sound(active) {
+        if (generation !== cloudGeneration.current) return
         setFeedback(prev => prev.status === 'listening' ? { ...prev, sound: active } : prev)
       },
       tick() {
         // Clock ticks via component RecordingClock
       },
       stopped(blob) {
+        if (generation !== cloudGeneration.current) return
         cloudRecordingRef.current = null
         isCloudRecordingActive.current = false
-        void processCloudRecording(blob)
+        void processCloudRecording(blob, locale as CloudSpeechLocale, trace)
       },
       failed(reason) {
+        if (generation !== cloudGeneration.current) return
         cloudRecordingRef.current = null
         isCloudRecordingActive.current = false
         const msg: keyof Messages = reason === 'permission' ? 'cloudPermissionError'
           : reason === 'format' ? 'cloudFormatError'
-          : reason === 'emptySpeech' ? 'emptySpeech' : 'cloudServerError'
+          : reason === 'emptySpeech' ? 'emptySpeech'
+          : reason === 'interrupted' ? 'speechInterrupted' : 'speechCapture'
         setFeedback({ status: 'error', message: msg, provider: 'cloud' })
       },
-    })
+    }, trace && ((event, stopReason) => trace(event, event === 'close' ? 'closed' :
+      event === 'request' || event === 'stream-acquired' ? 'starting' :
+        event === 'recording-stop' || event === 'recorder-stopped' ? 'finishing' : 'listening', { stopReason })))
   }
 
-  async function processCloudRecording(blob: Blob) {
+  async function processCloudRecording(blob: Blob, language: CloudSpeechLocale, trace?: ReturnType<typeof cloudSpeechTrace>) {
     setFeedback({ status: 'processing', provider: 'cloud' })
     const controller = new AbortController()
     uploadAbortRef.current = controller
 
-    const result = await transcribeBlob(blob, locale as CloudSpeechLocale, controller.signal)
+    trace?.('transcription-requested', 'processing')
+    const result = await transcribeBlob(blob, language, controller.signal)
+    if (uploadAbortRef.current !== controller || controller.signal.aborted) {
+      trace?.('transcription-cancelled', 'closed')
+      return
+    }
     uploadAbortRef.current = null
-
-    if (controller.signal.aborted) return
+    if (result.status === 'transcript') trace?.('transcription-completed', 'closed', { transcriptReturned: Boolean(result.text.trim()) })
+    else trace?.('transcription-failed', 'closed', { errorCode: result.code })
 
     if (result.status === 'transcript') {
       handleCommand(result.text, 'speech')
@@ -456,6 +476,8 @@ export default function App() {
       cloudRecordingRef.current.stop()
       return
     }
+
+    if (uploadAbortRef.current) return
 
     if (recognition.current) {
       recognition.current.stop()
@@ -659,6 +681,7 @@ export default function App() {
         }} />
     </ToolDialog>}
     {tool && ledger && <ToolDialog title={w[tool.view]} closeLabel={t.closeDialog} busy={saving} onClose={() => setTool(undefined)}>
+      {feedback.transcript && <p className="dialog-transcript"><span>{t.heard}</span>{feedback.transcript}</p>}
       {tool.view === 'backup' ? <BackupPanel locale={locale} t={t} w={w} saving={saving}
         onRead={ledgerStore.read} onRestore={restoreBackup} /> :
         <WageReports key={`${tool.view}:${tool.siteId ?? ''}`} view={tool} ledger={ledger} locale={locale}
