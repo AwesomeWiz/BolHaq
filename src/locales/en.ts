@@ -98,6 +98,7 @@ export const en = {
   "cloudQuota": "Recognition limit reached. Try again later or type your command.",
   "cloudDisabled": "Cloud speech recognition is not available.",
   "cloudTimeout": "Transcription timed out. Try again or type your command.",
+  "cloudSizeError": "The audio clip was too large. Try a shorter command or type it.",
   "cloudFormatError": "Audio format not supported. Try again or type.",
   "cloudServerError": "Transcription failed. Try again or type your command.",
   "cloudNetworkError": "Could not reach the speech service. Check your connection.",

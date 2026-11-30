@@ -37,7 +37,7 @@ describe('supportedMimeType', () => {
 describe('transcribeBlob', () => {
   const blob = new Blob(['audio'], { type: 'audio/webm' })
 
-  afterEach(() => vi.restoreAllMocks())
+  afterEach(() => vi.unstubAllGlobals())
 
   it('returns a transcript on success', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({

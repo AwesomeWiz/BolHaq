@@ -10,6 +10,7 @@ import type { Locale } from '../locales'
 import { en } from '../locales/en'
 import { wageTools } from '../locales/wageTools'
 import { ledgerStore } from '../services/storage'
+import { clearSpeechDiagnostics } from '../services/speechDiagnostics'
 import { reportLedger } from './fixtures/reportLedger'
 import { attendance, contractorPayment, noPayment } from './fixtures/naturalCommandHotfix'
 
@@ -75,6 +76,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  clearSpeechDiagnostics()
+  window.history.replaceState(null, '', '/')
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.useRealTimers()
@@ -214,23 +217,24 @@ it.each([
   expect(confirm).not.toHaveBeenCalled()
 })
 
-function fakeCloud() {
+function fakeCloud(userAgent = 'Android Chrome', mimeType = 'audio/webm') {
   class Recorder {
     static isTypeSupported = () => true
     state = 'inactive'
+    mimeType = mimeType
     onstart?: () => void
     onstop?: () => void
     ondataavailable?: (event: { data: Blob }) => void
     start() { this.state = 'recording'; this.onstart?.() }
     stop() {
       this.state = 'inactive'
-      this.ondataavailable?.({ data: new Blob(['sample']) })
+      this.ondataavailable?.({ data: new Blob(['sample'], { type: mimeType }) })
       this.onstop?.()
     }
   }
   vi.stubGlobal('MediaRecorder', Recorder)
   vi.stubGlobal('navigator', {
-    userAgent: 'Android Chrome', platform: 'Linux armv8l',
+    userAgent, platform: userAgent.includes('iPhone') ? 'iPhone' : 'Linux armv8l',
     mediaDevices: { getUserMedia: vi.fn().mockResolvedValue({ getTracks: () => [{ stop: vi.fn() }] }) },
   })
   localStorage.setItem('bolhaq-cloud-speech-consent', 'granted')
@@ -340,6 +344,53 @@ it('prefills date and named site after switching to Malayalam and gives an edita
   expect(review.getByRole<HTMLInputElement>('textbox', { name: t.days }).value).toBe('2')
   expect(review.getByText(dateLabel(yesterday, 'ml-IN'))).toBeTruthy()
   await user.click(review.getByRole('button', { name: t.cancel }))
+  expect(confirm).not.toHaveBeenCalled()
+})
+
+it.each([
+  ['hi-IN', 'मुझे कल 500 रुपये मिले'],
+  ['ml-IN', 'ഇന്നലെ എനിക്ക് 500 രൂപ കിട്ടി'],
+] as const)('takes an iPhone-routed %s MP4 through cloud transcription to editable confirmation with metadata-only diagnostics', async (locale, transcript) => {
+  window.history.replaceState(null, '', '/?speech-debug=1')
+  const upload = fakeCloud('Mozilla/5.0 (iPhone; CPU iPhone OS 26_6 like Mac OS X)', 'audio/mp4;codecs=mp4a.40.2')
+  upload.mockResolvedValue(Response.json({ transcript, upstreamStatus: 200 }))
+  const { user, t, confirm } = setup(locale)
+  await user.click(await screen.findByRole('button', { name: t.tap }))
+  await user.click(await screen.findByRole('button', { name: t.stop }))
+  const review = within(await screen.findByRole('dialog', { name: t.payment }))
+  expect(review.getByRole<HTMLInputElement>('textbox', { name: t.amount }).value).toBe('500')
+  expect(review.getByText(transcript)).toBeTruthy()
+  expect(review.getByText(dateLabel(yesterday, locale))).toBeTruthy()
+  const form = upload.mock.calls[0][1]?.body as FormData
+  expect(form.get('audio')).toMatchObject({ name: 'recording.m4a', type: 'audio/mp4' })
+  expect(form.get('locale')).toBe(locale)
+  const trace = document.querySelector('.speech-diagnostics pre')?.textContent
+  expect(trace).toContain('audio/mp4;codecs=mp4a.40.2')
+  expect(trace).toContain('6 bytes')
+  expect(trace).toContain('upload attempted yes')
+  expect(trace).toContain('Sarvam HTTP 200')
+  expect(trace).toContain('transcript returned yes')
+  expect(trace).not.toContain(transcript)
+  await user.click(review.getByRole('button', { name: t.cancel }))
+  expect(upload).toHaveBeenCalledOnce()
+  expect(confirm).not.toHaveBeenCalled()
+})
+
+it('shows an empty cloud result as no speech and allows another recording without creating a draft', async () => {
+  const upload = fakeCloud('Mozilla/5.0 (iPhone)', 'audio/mp4')
+  upload.mockResolvedValueOnce(Response.json({ error: 'no_transcript', upstreamStatus: 200 }, { status: 422 }))
+    .mockResolvedValueOnce(Response.json({ transcript: 'ഇന്ന് ജോലി ചെയ്തു' }))
+  const { user, t, confirm } = setup('ml-IN')
+  async function record() {
+    await user.click(await screen.findByRole('button', { name: t.tap }))
+    await user.click(await screen.findByRole('button', { name: t.stop }))
+  }
+  await record()
+  expect(await screen.findByText(t.emptySpeech)).toBeTruthy()
+  expect(screen.queryByRole('dialog')).toBeNull()
+  await record()
+  expect(await screen.findByRole('dialog', { name: t.work })).toBeTruthy()
+  expect(upload).toHaveBeenCalledTimes(2)
   expect(confirm).not.toHaveBeenCalled()
 })
 
