@@ -83,7 +83,7 @@ describe('confirmation and recording UI', () => {
     cancel = vi.fn()
     vi.spyOn(speechToText, 'listen').mockImplementation((_locale, handlers) => {
       callbacks = handlers
-      return { stop, cancel }
+      return { stop, cancel, released: Promise.resolve(true) }
     })
   })
 

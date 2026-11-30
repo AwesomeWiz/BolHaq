@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowRight, Check, CircleAlert, CircleHelp, Cloud, Keyboard, LoaderCircle, Mic, ShieldCheck, Square } from 'lucide-react'
 import type { Messages } from '../locales/en'
@@ -50,7 +51,7 @@ function RecordingClock({ startedAt }: { startedAt: number }) {
 export function VoicePanel({
   t, examples, feedback, ready, available, initialCommand = '',
   onMic, onCancel, onCommand, onEditCommand, tourLabel, onTour, micBlocked,
-  showConsent, onAcceptConsent, onDeclineConsent, isCloudActive,
+  showConsent, onAcceptConsent, onDeclineConsent, isCloudActive, balanceReplay,
 }: {
   t: Messages; examples: readonly string[]; feedback: VoiceFeedback; ready: boolean; available: boolean
   initialCommand?: string; micBlocked: boolean
@@ -61,6 +62,7 @@ export function VoicePanel({
   onAcceptConsent?(): void
   onDeclineConsent?(): void
   isCloudActive?: boolean
+  balanceReplay?: ReactNode
 }) {
   const [typed, setTyped] = useState(Boolean(initialCommand))
   const [help, setHelp] = useState(false)
@@ -145,6 +147,7 @@ export function VoicePanel({
       {transcript && <p className="transcript"><span>{t.heard}</span>{transcript}</p>}
     </div>
 
+    {!busy && balanceReplay}
     {busy ? <button type="button" className="button voice-secondary" onClick={onCancel}>{t.cancel}</button> :
       <div className="voice-alternatives">
         {status === 'error' && feedback.message && retryableSpeech.has(feedback.message) && (available || isCloudActive) &&

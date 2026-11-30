@@ -18,6 +18,15 @@ export function AppHeader({ locale, t, onLanguage }: { locale: Locale; t: Messag
   </header>
 }
 
+export function BalanceReplay({ t, status, onSpeak }: {
+  t: Messages; status?: keyof Messages; onSpeak(): void
+}) {
+  return <div className="balance-replay">
+    <button className="button" type="button" onClick={onSpeak}><Volume2 size={18} aria-hidden="true" />{t.hearBalance}</button>
+    <p role="status">{status && t[status]}</p>
+  </div>
+}
+
 export function WageBalance({ t, locale, ledger, employerId, playback, onSpeak }: {
   t: Messages; locale: Locale; ledger: Ledger; employerId: string | null
   playback?: keyof Messages; onSpeak(): void

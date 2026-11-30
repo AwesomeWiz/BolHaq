@@ -40,7 +40,7 @@ export interface SpeechToTextProvider {
     processing(): void
     recognized(transcript: string): void
     failed(issue: SpeechIssue): void
-  }): { stop(): void; cancel(): void }
+  }): { stop(): void; cancel(): void; released: Promise<boolean> }
 }
 
 function recognitionOption() {
@@ -79,6 +79,8 @@ export const speechToText: SpeechToTextProvider = {
     let timer: ReturnType<typeof setTimeout> | undefined
     let phase: SpeechPhase = 'starting'
     let ended = false
+    let release!: (ended: boolean) => void
+    const released = new Promise<boolean>(resolve => { release = resolve })
 
     function report(event: Parameters<typeof recordSpeechEvent>[0]['event'],
       detail?: Partial<Pick<Parameters<typeof recordSpeechEvent>[0], 'transcriptReturned' | 'errorCode' | 'errorMessage'>>) {
@@ -112,6 +114,7 @@ export const speechToText: SpeechToTextProvider = {
         }
       }
       report('close')
+      release(ended && !abort)
     }
 
     function fail(issue: SpeechIssue, abort = true) {
@@ -174,7 +177,7 @@ export const speechToText: SpeechToTextProvider = {
     report('request')
     if (!API) {
       queueMicrotask(() => fail('unsupported'))
-      return { stop, cancel }
+      return { stop, cancel, released }
     }
 
     try {
@@ -240,6 +243,6 @@ export const speechToText: SpeechToTextProvider = {
     } catch (error) {
       queueMicrotask(() => { if (phase !== 'closed') startFailed(error) })
     }
-    return { stop, cancel }
+    return { stop, cancel, released }
   },
 }
