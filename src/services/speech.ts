@@ -82,8 +82,12 @@ export const speechToText: SpeechToTextProvider = {
 
     function report(event: Parameters<typeof recordSpeechEvent>[0]['event'],
       detail?: Partial<Pick<Parameters<typeof recordSpeechEvent>[0], 'transcriptReturned' | 'errorCode' | 'errorMessage'>>) {
-      if (import.meta.env.DEV) recordSpeechEvent({
-        event, session: id, interfaceLocale: locale, requestedLocale: locale, phase, api: name, ...detail,
+      const code = detail?.errorCode
+      recordSpeechEvent({
+        event, session: id, interfaceLocale: locale, requestedLocale: locale, phase, api: name,
+        transcriptReturned: detail?.transcriptReturned,
+        errorCode: code && (import.meta.env.DEV || browserIssue(code) !== 'speechError') ? code : code ? 'browser_error' : undefined,
+        errorMessage: import.meta.env.DEV ? detail?.errorMessage : undefined,
       })
     }
 

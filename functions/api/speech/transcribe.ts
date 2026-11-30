@@ -1,3 +1,5 @@
+import { MAX_SPEECH_AUDIO_BYTES, speechAudioFormat } from '../../../src/domain/speechAudio'
+
 /**
  * POST /api/speech/transcribe
  * Cloudflare Pages Function — Sarvam Saaras speech-to-text proxy.
@@ -8,7 +10,7 @@
  * Security controls:
  *  - Rejects requests when CLOUD_SPEECH_ENABLED is not "true"
  *  - Validates locale to hi-IN or ml-IN only
- *  - Caps audio at 256 KB and 8 seconds of audio
+ *  - Caps audio at 256 KB. The client enforces the 8-second recording limit.
  *  - Validates Content-Type / MIME before forwarding
  *  - Never returns the API key or provider exceptions
  *  - Sets Cache-Control: no-store on all responses
@@ -22,20 +24,19 @@
 interface Env {
   SARVAM_API_KEY?: string
   CLOUD_SPEECH_ENABLED?: string
-  SPEECH_KV?: KVNamespace
+  SPEECH_KV?: SpeechQuota
+}
+
+interface SpeechQuota {
+  get(key: string): Promise<string | null>
+  put(key: string, value: string, options: { expirationTtl: number }): Promise<void>
 }
 
 const ALLOWED_LOCALES = new Set(['hi-IN', 'ml-IN'])
-const MAX_AUDIO_BYTES = 256_000        // ~256 KB
 const UPSTREAM_TIMEOUT_MS = 15_000
 const RATE_PER_MIN = 3
 const RATE_PER_DAY = 30
 const SARVAM_STT_URL = 'https://api.sarvam.ai/speech-to-text'
-
-const ALLOWED_MIME_PREFIXES = [
-  'audio/mp4', 'audio/aac', 'audio/webm', 'audio/ogg',
-  'audio/wav', 'audio/mpeg', 'audio/flac',
-]
 
 function noStore(body: string, status = 200): Response {
   return new Response(body, {
@@ -47,8 +48,8 @@ function noStore(body: string, status = 200): Response {
   })
 }
 
-function errorResponse(code: string, status: number): Response {
-  return noStore(JSON.stringify({ error: code }), status)
+function errorResponse(code: string, status: number, upstreamStatus?: number): Response {
+  return noStore(JSON.stringify({ error: code, upstreamStatus }), status)
 }
 
 function clientKey(request: Request): string {
@@ -59,7 +60,7 @@ function clientKey(request: Request): string {
 }
 
 async function checkRateLimit(
-  kv: KVNamespace,
+  kv: SpeechQuota,
   key: string,
 ): Promise<{ allowed: boolean }> {
   const now = Math.floor(Date.now() / 1000)
@@ -81,17 +82,20 @@ async function checkRateLimit(
   return { allowed: true }
 }
 
-export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
-  // 1. Check feature flag.
-  if (env.CLOUD_SPEECH_ENABLED !== 'true' || !env.SARVAM_API_KEY) {
-    return errorResponse('disabled', 503)
-  }
+export async function onRequestPost({ request, env }: { request: Request; env: Env }) {
+  // The public response identifies the configuration state without exposing values.
+  if (env.CLOUD_SPEECH_ENABLED !== 'true') return errorResponse('disabled', 503)
+  const apiKey = env.SARVAM_API_KEY?.trim()
+  if (!apiKey) return errorResponse('missing_config', 503)
 
   // 2. Rate limiting.
   if (env.SPEECH_KV) {
     const key = clientKey(request)
-    const { allowed } = await checkRateLimit(env.SPEECH_KV, key)
-    if (!allowed) return errorResponse('quota', 429)
+    try {
+      if (!(await checkRateLimit(env.SPEECH_KV, key)).allowed) return errorResponse('quota', 429)
+    } catch {
+      return errorResponse('quota_unavailable', 503)
+    }
   }
 
   // 3. Parse multipart/form-data.
@@ -108,21 +112,19 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   const audioFile = formData.get('audio')
-  if (!(audioFile instanceof File) && !(audioFile instanceof Blob)) {
+  if (!(audioFile instanceof Blob)) {
     return errorResponse('missing_audio', 400)
   }
 
   // 4. Validate audio.
-  const mimeType = audioFile.type || ''
-  const mimeOk = ALLOWED_MIME_PREFIXES.some(prefix => mimeType.startsWith(prefix))
-  if (!mimeOk) return errorResponse('unsupported_format', 415)
-
   if (audioFile.size === 0) return errorResponse('empty_audio', 400)
-  if (audioFile.size > MAX_AUDIO_BYTES) return errorResponse('audio_too_large', 413)
+  if (audioFile.size > MAX_SPEECH_AUDIO_BYTES) return errorResponse('audio_too_large', 413)
+  const format = speechAudioFormat(audioFile.type)
+  if (!format) return errorResponse('unsupported_format', 415)
 
   // 5. Forward to Sarvam Saaras.
   const upstream = new FormData()
-  upstream.append('file', audioFile, 'recording')
+  upstream.append('file', audioFile.slice(0, audioFile.size, format.type), format.filename)
   upstream.append('model', 'saaras:v4')
   upstream.append('mode', 'transcribe')
   // language_code is optional — Saaras v4 auto-detects, but we can hint.
@@ -135,7 +137,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   try {
     sarvamResponse = await fetch(SARVAM_STT_URL, {
       method: 'POST',
-      headers: { 'api-subscription-key': env.SARVAM_API_KEY },
+      headers: { 'api-subscription-key': apiKey },
       body: upstream,
       signal: controller.signal,
     })
@@ -148,8 +150,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   if (!sarvamResponse.ok) {
-    const status = sarvamResponse.status === 429 ? 429 : 502
-    return errorResponse(status === 429 ? 'quota' : 'upstream_error', status)
+    const status = sarvamResponse.status
+    if (status === 429) return errorResponse('quota', 429, status)
+    if (status === 401 || status === 403) return errorResponse('upstream_auth', 502, status)
+    if ([400, 413, 415, 422].includes(status)) return errorResponse('upstream_rejected', 502, status)
+    if (status === 408 || status === 504) return errorResponse('upstream_timeout', 504, status)
+    return errorResponse('upstream_error', 502, status)
   }
 
   // 6. Extract transcript — never forward raw provider response.
@@ -157,21 +163,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   try {
     sarvamJson = await sarvamResponse.json()
   } catch {
-    return errorResponse('invalid_response', 502)
+    return errorResponse('invalid_response', 502, sarvamResponse.status)
   }
 
-  const transcript = extractTranscript(sarvamJson)
-  if (transcript === null) return errorResponse('no_transcript', 200)
+  const text = sarvamJson && typeof sarvamJson === 'object' ? (sarvamJson as Record<string, unknown>).transcript : undefined
+  if (typeof text !== 'string') return errorResponse('invalid_response', 502, sarvamResponse.status)
+  const transcript = text.trim()
+  if (!transcript) return errorResponse('no_transcript', 422, sarvamResponse.status)
 
-  return noStore(JSON.stringify({ transcript }))
-}
-
-function extractTranscript(json: unknown): string | null {
-  if (typeof json !== 'object' || json === null) return null
-  const obj = json as Record<string, unknown>
-  // Saaras v4 returns { transcript: "..." }
-  if (typeof obj.transcript === 'string' && obj.transcript.trim()) {
-    return obj.transcript.trim()
-  }
-  return null
+  return noStore(JSON.stringify({ transcript, upstreamStatus: sarvamResponse.status }))
 }

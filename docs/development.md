@@ -20,7 +20,7 @@ The frontend builds without credentials. Typed commands and forms work on a loca
 
 Create a Pages project from this repository with the root directory set to the repository root, production branch `main`, build command `npm run build`, output directory `dist`, and Node.js 24. Pages picks up [the Functions directory](../functions) from the repository. Use the assigned HTTPS domain or an HTTPS custom domain for microphone, clipboard, and native sharing support. [Pages build configuration](https://developers.cloudflare.com/pages/configuration/build-configuration/)
 
-Cloud speech is optional. Configure the relevant Pages environment separately for production or preview.
+Cloud speech is optional. Configure the bindings in each Pages environment you intend to test. Production and preview settings are separate.
 
 | Binding | Purpose |
 | --- | --- |
@@ -30,7 +30,7 @@ Cloud speech is optional. Configure the relevant Pages environment separately fo
 
 Use Wrangler Pages development mode when testing Functions locally. Keep local secrets out of version control and use separate test settings if enabling the provider. [Pages Functions local development](https://developers.cloudflare.com/pages/functions/local-development/) · [Pages bindings and secrets](https://developers.cloudflare.com/pages/functions/bindings/)
 
-- `POST /api/speech/transcribe` accepts a short recording and `hi-IN` or `ml-IN`. The app caps capture at eight seconds. The proxy checks locale, MIME prefix, and file size up to 256,000 bytes, sets an upstream request deadline, and returns the transcript to the browser. With KV configured, the endpoint checks three requests per minute and 30 per day per IP.
+- `POST /api/speech/transcribe` accepts a short recording and `hi-IN` or `ml-IN`. The app caps capture at eight seconds. The proxy checks locale, the base audio MIME type, and file size up to 256,000 bytes. It sends a matching filename such as `recording.m4a` for MP4 or `recording.aac` for raw AAC, sets an upstream deadline, and returns the transcript to the browser. With KV configured, the endpoint checks three requests per minute and 30 per day per IP.
 - `POST /api/speech/balance` accepts the balance amount in paise, balance type, and locale for the Bulbul fallback. The endpoint validates the fields before generating speech. The browser uses its own synthesis when a compatible voice responds successfully.
 - `POST /api/speech/narration` accepts a supported locale and tour step. It maps them to fixed copy on the server and can cache the generated audio in KV. The tour also supports compatible browser voices and registered local assets. Written steps stay available when audio is unavailable.
 
@@ -76,7 +76,16 @@ On physical devices, use test data over HTTPS. In Android Chrome, repeat recordi
 
 In Safari and Chrome on iPhone, try each language, refresh, and repeat after a tour narration. Record the iOS and browser versions and whether microphone permissions are enabled. Earlier Safari 26.6 traces showed a result in English, a capture that ended with no result or error in Hindi, and `service-not-allowed` before capture in Malayalam.
 
-For raw browser errors or cloud stop reasons, open an HTTPS **Vite development** build with `?speech-debug=1`. The panel keeps event metadata in memory and is omitted from production. Share only diagnostic rows obtained with test phrases. To test on a phone, run Vite on trusted local HTTPS with `BOLHAQ_DEV_TLS_CERT` and `BOLHAQ_DEV_TLS_KEY`, or use a temporary Cloudflare Quick Tunnel to the local development port. [Cloudflare Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)
+### iPhone cloud transcription checklist
+
+Use an HTTPS Pages build that contains this change and has cloud speech enabled in that environment. Open its URL with `?speech-debug=1` in iPhone Safari, then repeat in iPhone Chrome. The panel is opt-in and holds metadata in memory. Use an isolated test profile or a sample worksite.
+
+1. Choose Malayalam, start from the central microphone, and accept the first-use cloud consent if prompted. Confirm the provider reads **Sarvam Cloud AI**. Speak `ഇന്നലെ എനിക്ക് 500 രൂപ കിട്ടി.` and let trailing silence stop capture. Repeat with manual stop and a second recording.
+2. Expect editable ₹500 and yesterday's date. Cancel the review and verify the test ledger has no new payment. Repeat in Hindi with `मुझे कल 500 रुपये मिले।`, then switch to English and verify the browser recognition path. Repeat after refresh to check the saved consent.
+3. For any failure, copy the event rows for that session, including the actual recorder and final Blob MIME, captured time, bytes, stop reason, upload attempted, Pages HTTP status, Sarvam HTTP status when available, and whether a nonempty transcript returned. Captured time measures the recording session, and may differ from the duration the provider decodes. Share metadata from test phrases only.
+4. Use the last stage to narrow the cause. An empty finalized Blob is local and produces no upload. `disabled` or `missing_config` points to Pages settings for the tested environment. `quota` identifies rate limiting. `unsupported_format` is a Pages validation failure. `upstream_rejected` indicates Sarvam declined the submitted request, and `no_transcript` indicates that Sarvam responded without usable text.
+
+Vite can show browser and recording diagnostics but does not run Pages Functions. To use Vite on a phone, configure trusted local HTTPS with `BOLHAQ_DEV_TLS_CERT` and `BOLHAQ_DEV_TLS_KEY`, or use a temporary tunnel to the local development port. [Cloudflare Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) · [Saaras REST audio formats](https://docs.sarvam.ai/api-reference/speech-to-text/transcribe)
 
 ## Reproduce the README screenshots
 

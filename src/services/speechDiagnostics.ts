@@ -17,6 +17,12 @@ type TraceEntry = {
   transcriptReturned?: boolean
   errorCode?: string
   errorMessage?: string
+  mimeType?: string
+  blobSize?: number
+  durationMs?: number
+  uploadAttempted?: boolean
+  httpStatus?: number
+  upstreamStatus?: number
 }
 type TimedEntry = TraceEntry & { time: string }
 
@@ -24,14 +30,14 @@ let entries: readonly TimedEntry[] = []
 const listeners = new Set<() => void>()
 
 export function speechDebugEnabled() {
-  return import.meta.env.DEV && typeof window !== 'undefined' &&
+  return typeof window !== 'undefined' &&
     new URLSearchParams(window.location?.search ?? '').get('speech-debug') === '1'
 }
 
 export function recordSpeechEvent(entry: TraceEntry) {
   if (!speechDebugEnabled()) return
-  // Diagnostic history is capped, in memory only, and never includes result text.
-  entries = [...entries.slice(-47), { ...entry, time: new Date().toISOString().slice(11, 23) }]
+  // Diagnostic history is capped and in memory only.
+  entries = [...entries.slice(-63), { ...entry, time: new Date().toISOString().slice(11, 23) }]
   listeners.forEach(listener => listener())
 }
 
@@ -39,7 +45,7 @@ let cloudSession = 0
 
 export function cloudSpeechTrace(locale: Locale) {
   const session = ++cloudSession
-  return (event: TraceEntry['event'], phase: SpeechPhase, detail?: Pick<TraceEntry, 'stopReason' | 'errorCode' | 'transcriptReturned'>) =>
+  return (event: TraceEntry['event'], phase: SpeechPhase, detail?: Pick<TraceEntry, 'stopReason' | 'errorCode' | 'transcriptReturned' | 'mimeType' | 'blobSize' | 'durationMs' | 'uploadAttempted' | 'httpStatus' | 'upstreamStatus'>) =>
     recordSpeechEvent({ event, phase, session, api: 'cloud', interfaceLocale: locale, requestedLocale: locale, ...detail })
 }
 

@@ -34,7 +34,7 @@ import {
   cloudSpeechAvailable, startCloudRecording, supportedMimeType, transcribeBlob,
 } from './services/cloudSpeech'
 import type { StopReason } from './services/cloudRecording'
-import type { CloudSpeechLocale } from './services/cloudSpeech'
+import type { CloudSpeechLocale, UploadDetails } from './services/cloudSpeech'
 import { ledgerStore } from './services/storage'
 
 function preferredLocale(): Locale {
@@ -406,7 +406,7 @@ export default function App() {
     setFeedback({ status: 'starting', provider: 'cloud' })
     isCloudRecordingActive.current = true
     const generation = cloudGeneration.current
-    const trace = import.meta.env.DEV ? cloudSpeechTrace(locale) : undefined
+    const trace = speechDebugEnabled() ? cloudSpeechTrace(locale) : undefined
 
     cloudRecordingRef.current = startCloudRecording(mimeType, {
       started() {
@@ -430,15 +430,18 @@ export default function App() {
         if (generation !== cloudGeneration.current) return
         cloudRecordingRef.current = null
         isCloudRecordingActive.current = false
+        trace?.('error', 'closed', { errorCode: reason === 'emptyAudio' ? 'empty_audio' : reason === 'emptySpeech' ? 'no_speech' : reason,
+          uploadAttempted: false, transcriptReturned: false })
         const msg: keyof Messages = reason === 'permission' ? 'cloudPermissionError'
           : reason === 'format' ? 'cloudFormatError'
-          : reason === 'emptySpeech' ? 'emptySpeech'
+          : reason === 'emptySpeech' || reason === 'emptyAudio' ? 'emptySpeech'
           : reason === 'interrupted' ? 'speechInterrupted' : 'speechCapture'
         setFeedback({ status: 'error', message: msg, provider: 'cloud' })
       },
-    }, trace && ((event, stopReason) => trace(event, event === 'close' ? 'closed' :
+    }, trace && ((event, stopReason, detail) => trace(event, event === 'close' ? 'closed' :
       event === 'request' || event === 'stream-acquired' ? 'starting' :
-        event === 'recording-stop' || event === 'recorder-stopped' ? 'finishing' : 'listening', { stopReason })))
+        event === 'recording-stop' || event === 'recorder-stopped' || event === 'audio-finalized' ? 'finishing' : 'listening',
+      { stopReason, ...detail })))
   }
 
   async function processCloudRecording(blob: Blob, language: CloudSpeechLocale, trace?: ReturnType<typeof cloudSpeechTrace>) {
@@ -446,23 +449,25 @@ export default function App() {
     const controller = new AbortController()
     uploadAbortRef.current = controller
 
-    trace?.('transcription-requested', 'processing')
-    const result = await transcribeBlob(blob, language, controller.signal)
+    let details: UploadDetails | undefined
+    const result = await transcribeBlob(blob, language, controller.signal, trace && (metadata => {
+      details = metadata
+      if (metadata.transcriptReturned === undefined) trace('transcription-requested', 'processing', metadata)
+    }))
     if (uploadAbortRef.current !== controller || controller.signal.aborted) {
-      trace?.('transcription-cancelled', 'closed')
+      trace?.('transcription-cancelled', 'closed', { ...details, transcriptReturned: false })
       return
     }
     uploadAbortRef.current = null
-    if (result.status === 'transcript') trace?.('transcription-completed', 'closed', { transcriptReturned: Boolean(result.text.trim()) })
-    else trace?.('transcription-failed', 'closed', { errorCode: result.code })
+    trace?.(result.status === 'transcript' ? 'transcription-completed' : 'transcription-failed', 'closed', details)
 
     if (result.status === 'transcript') {
       handleCommand(result.text, 'speech')
     } else {
       const errorKeyMap: Record<string, keyof Messages> = {
         quota: 'cloudQuota', disabled: 'cloudDisabled', timeout: 'cloudTimeout',
-        format: 'cloudFormatError', size: 'cloudFormatError', server: 'cloudServerError',
-        network: 'cloudNetworkError',
+        format: 'cloudFormatError', size: 'cloudSizeError', server: 'cloudServerError',
+        network: 'cloudNetworkError', empty: 'emptySpeech',
       }
       setFeedback({ status: 'error', message: errorKeyMap[result.code] ?? 'cloudServerError', provider: 'cloud' })
     }
@@ -623,7 +628,7 @@ export default function App() {
         onAcceptConsent={handleAcceptConsent}
         onDeclineConsent={handleDeclineConsent}
         isCloudActive={useCloud} />
-      {import.meta.env.DEV && speechDebugEnabled() && <SpeechDiagnostics locale={locale} />}
+      {speechDebugEnabled() && <SpeechDiagnostics locale={locale} />}
       {guide && ledger && <VoiceGuide w={w} locale={locale} onStart={startTour} onDismiss={() => dismissGuide('skipped')} />}
       {ledger && <div className="workspace">
         <div className="wage-summary">

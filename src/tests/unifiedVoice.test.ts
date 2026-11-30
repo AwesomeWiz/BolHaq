@@ -27,7 +27,10 @@ class FakeRecorder {
   onstop?: () => void
   onerror?: () => void
   ondataavailable?: (event: { data: Blob }) => void
-  constructor() { FakeRecorder.current = this }
+  constructor(_stream: unknown, options: { mimeType: string }) {
+    this.mimeType = options.mimeType
+    FakeRecorder.current = this
+  }
   start = vi.fn(() => { this.state = 'recording'; this.onstart?.() })
   stop = vi.fn(() => {
     this.state = 'inactive'
@@ -36,10 +39,10 @@ class FakeRecorder {
   })
 }
 
-function start() {
+function start(mimeType = 'audio/webm') {
   const callbacks = { started: vi.fn(), stopped: vi.fn(), failed: vi.fn(), tick: vi.fn(), sound: vi.fn() }
   const trace = vi.fn()
-  return { ...startCloudRecording('audio/webm', callbacks, trace), callbacks, trace }
+  return { ...startCloudRecording(mimeType, callbacks, trace), callbacks, trace }
 }
 
 const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms)
@@ -186,6 +189,80 @@ it('isolates repeated sessions from stale callbacks and timers', async () => {
   expect(FakeRecorder.current.stop).not.toHaveBeenCalled()
   next.stop()
   expect(next.callbacks.stopped).toHaveBeenCalledOnce()
+})
+
+it.each(['audio/mp4', 'audio/aac'])('delivers the final %s chunk queued after MediaRecorder stop exactly once', async mimeType => {
+  const session = start(mimeType)
+  await advance(50)
+  const recorder = FakeRecorder.current
+  expect(recorder.start).toHaveBeenCalledWith()
+  recorder.stop.mockImplementationOnce(() => {
+    recorder.state = 'inactive'
+    recorder.onstop?.()
+    setTimeout(() => recorder.ondataavailable?.({ data: new Blob(['first'], { type: mimeType }) }), 25)
+    setTimeout(() => recorder.ondataavailable?.({ data: new Blob(['last'], { type: mimeType }) }), 50)
+  })
+  session.stop()
+  session.stop()
+  await advance(200)
+  expect(recorder.stop).toHaveBeenCalledOnce()
+  expect(session.callbacks.stopped).toHaveBeenCalledOnce()
+  const blob = session.callbacks.stopped.mock.calls[0][0] as Blob
+  expect(blob.type).toBe(mimeType)
+  expect(await blob.text()).toBe('firstlast')
+  expect(session.trace).toHaveBeenCalledWith('audio-finalized', 'user-stop', {
+    mimeType, blobSize: 9, durationMs: 50,
+  })
+  expect(track.stop).toHaveBeenCalledOnce()
+})
+
+it('keeps recording tracks open for ordinary asynchronous data-before-stop and uses the actual chunk MIME', async () => {
+  const session = start('audio/mp4')
+  await advance(40)
+  const recorder = FakeRecorder.current
+  recorder.stop.mockImplementationOnce(() => {
+    recorder.state = 'inactive'
+    setTimeout(() => {
+      recorder.ondataavailable?.({ data: new Blob(['payload'], { type: 'audio/mp4;codecs=mp4a.40.2' }) })
+      recorder.onstop?.()
+    }, 80)
+  })
+  session.stop()
+  await advance(79)
+  expect(track.stop).not.toHaveBeenCalled()
+  await advance(1)
+  expect(session.trace).toHaveBeenCalledWith('audio-finalized', 'user-stop', {
+    mimeType: 'audio/mp4;codecs=mp4a.40.2', blobSize: 7, durationMs: 40,
+  })
+  expect(session.callbacks.stopped).toHaveBeenCalledOnce()
+})
+
+it('rejects a genuinely empty clip and ignores late callbacks from a cancelled session', async () => {
+  const old = start('audio/mp4')
+  await advance(5)
+  const recorder = FakeRecorder.current
+  recorder.stop.mockImplementationOnce(() => {
+    recorder.state = 'inactive'
+    recorder.onstop?.()
+  })
+  old.stop()
+  const staleChunk = recorder.ondataavailable
+  old.cancel()
+  const next = start('audio/mp4')
+  await advance(5)
+  staleChunk?.({ data: new Blob(['stale'], { type: 'audio/mp4' }) })
+  FakeRecorder.current.stop.mockImplementationOnce(() => {
+    FakeRecorder.current.state = 'inactive'
+    FakeRecorder.current.onstop?.()
+  })
+  next.stop()
+  await advance(300)
+  expect(old.callbacks.stopped).not.toHaveBeenCalled()
+  expect(next.callbacks.stopped).not.toHaveBeenCalled()
+  expect(next.callbacks.failed).toHaveBeenCalledExactlyOnceWith('emptyAudio')
+  expect(next.trace).toHaveBeenCalledWith('audio-finalized', 'user-stop', {
+    mimeType: 'audio/mp4', blobSize: 0, durationMs: 5,
+  })
 })
 
 it('discards an interrupted recorder and allows immediate recovery from errors', async () => {

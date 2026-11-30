@@ -1,22 +1,26 @@
+import { diagnosticAudioMime, speechAudioFormat } from '../domain/speechAudio'
+
 export interface CloudRecordingCallbacks {
   started(): void
   sound?(active: boolean): void
   tick(elapsedMs: number): void
   stopped(blob: Blob, durationMs: number): void
-  failed(reason: 'permission' | 'format' | 'hardware' | 'interrupted' | 'emptySpeech'): void
+  failed(reason: 'permission' | 'format' | 'hardware' | 'interrupted' | 'emptySpeech' | 'emptyAudio'): void
 }
 
 export type StopReason = 'user-stop' | 'user-cancel' | 'trailing-silence' | 'initial-silence' |
   'maximum-duration' | 'language-change' | 'recording-error' | 'stale-session' | 'hidden'
 
 export type RecordingEvent = 'request' | 'stream-acquired' | 'recorder-started' | 'context-running' |
-  'vad-ready' | 'speech-detected' | 'silence-started' | 'recording-stop' | 'recorder-stopped' | 'close'
+  'vad-ready' | 'speech-detected' | 'silence-started' | 'recording-stop' | 'recorder-stopped' | 'audio-data' | 'audio-finalized' | 'close'
 
-export type RecordingTrace = (event: RecordingEvent, reason?: StopReason) => void
+type RecordingDetails = { mimeType?: string; blobSize?: number; durationMs?: number }
+export type RecordingTrace = (event: RecordingEvent, reason?: StopReason, detail?: RecordingDetails) => void
 
 export const MAX_RECORDING_MS = 8_000
 export const INITIAL_SILENCE_TIMEOUT_MS = 3_500
 export const SPEECH_TRAILING_SILENCE_MS = 1_300
+const FINAL_DATA_WINDOW_MS = 200
 const SAMPLE_MS = 80
 const CALIBRATION_FRAMES = 3
 const MIN_VOICE_RMS = 0.012
@@ -31,6 +35,8 @@ export function startCloudRecording(mimeType: string, callbacks: CloudRecordingC
   let analyser: AnalyserNode | undefined
   let cap: ReturnType<typeof setTimeout> | undefined
   let stopWatch: ReturnType<typeof setTimeout> | undefined
+  let finalDataWatch: ReturnType<typeof setTimeout> | undefined
+  let recorderStopped = false
   let sampling: ReturnType<typeof setInterval> | undefined
   let clock: ReturnType<typeof setInterval> | undefined
   let reason: StopReason | undefined
@@ -44,6 +50,7 @@ export function startCloudRecording(mimeType: string, callbacks: CloudRecordingC
     phase = 'closed'
     clearTimeout(cap)
     clearTimeout(stopWatch)
+    clearTimeout(finalDataWatch)
     clearInterval(sampling)
     clearInterval(clock)
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility)
@@ -156,19 +163,34 @@ export function startCloudRecording(mimeType: string, callbacks: CloudRecordingC
   }
 
   if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibility)
+  function finalizeRecording() {
+    if (phase !== 'stopping') return
+    const actualType = chunks.find(chunk => chunk.type)?.type || recorder?.mimeType || mimeType
+    const blob = new Blob(chunks, { type: actualType })
+    const duration = Math.min(MAX_RECORDING_MS, Math.max(0, endedAt - startedAt))
+    trace?.('audio-finalized', reason, { mimeType: diagnosticAudioMime(blob.type), blobSize: blob.size, durationMs: duration })
+    close(false)
+    if (reason === 'initial-silence') callbacks.failed('emptySpeech')
+    else if (!blob.size) callbacks.failed('emptyAudio')
+    else callbacks.stopped(blob, duration)
+  }
+
   function attachStream(audio: MediaStream) {
     if (phase === 'closed') { audio.getTracks().forEach(track => track.stop()); return }
     stream = audio
     trace?.('stream-acquired')
     try { recorder = new MediaRecorder(audio, { mimeType }) } catch { fail('format', 'recording-error'); return }
     recorder.ondataavailable = event => {
-      if (phase !== 'closed' && event.data.size > 0) chunks.push(event.data)
+      if (phase === 'closed') return
+      trace?.('audio-data', reason, { mimeType: diagnosticAudioMime(event.data.type || recorder?.mimeType || mimeType),
+        blobSize: event.data.size })
+      if (event.data.size > 0) chunks.push(event.data)
     }
     recorder.onstart = () => {
       if (phase !== 'starting') return
       phase = 'recording'
       startedAt = Date.now()
-      trace?.('recorder-started')
+      trace?.('recorder-started', undefined, { mimeType: diagnosticAudioMime(recorder?.mimeType || mimeType) })
       if (context) {
         try { resumeContext(context); sampleAudio(context, audio) } catch { /* Fall back to the hard cap. */ }
       }
@@ -176,21 +198,26 @@ export function startCloudRecording(mimeType: string, callbacks: CloudRecordingC
       callbacks.started()
     }
     recorder.onstop = () => {
-      if (phase === 'closed') return
+      if (phase === 'closed' || recorderStopped) return
+      recorderStopped = true
       trace?.('recorder-stopped', reason)
       if (phase !== 'stopping') { fail('interrupted', 'recording-error'); return }
-      const blob = new Blob(chunks, { type: recorder?.mimeType || mimeType })
-      const duration = Math.min(MAX_RECORDING_MS, endedAt - startedAt)
-      close(false)
-      if (!blob.size || reason === 'initial-silence') callbacks.failed('emptySpeech')
-      else callbacks.stopped(blob, duration)
+      clearTimeout(stopWatch)
+      // The browser normally delivers the final data before stop. Keep an empty
+      // session briefly open in case the final callback was queued late.
+      if (chunks.length || reason === 'initial-silence') finalizeRecording()
+      else finalDataWatch = setTimeout(finalizeRecording, FINAL_DATA_WINDOW_MS)
     }
     recorder.onerror = () => fail('hardware', 'recording-error')
     cap = setTimeout(() => {
       if (phase === 'starting') fail('hardware', 'recording-error')
       else stop('maximum-duration')
     }, MAX_RECORDING_MS)
-    recorder.start(250)
+    // MP4/AAC can be finalized as a single file since uploads happen after capture.
+    // Keep the existing timesliced path for Opus containers.
+    const type = speechAudioFormat(mimeType)?.type
+    if (type === 'audio/mp4' || type === 'audio/aac') recorder.start()
+    else recorder.start(250)
   }
 
   void (async () => {
