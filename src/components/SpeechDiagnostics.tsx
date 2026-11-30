@@ -13,7 +13,7 @@ export function SpeechDiagnostics({ locale }: { locale: Locale }) {
     <pre tabIndex={0} aria-label="Speech event log">{entries.map(entry => {
       const result = entry.transcriptReturned === undefined ? '' : ` · transcript returned ${entry.transcriptReturned ? 'yes' : 'no'}`
       const error = entry.errorCode ? ` · ${entry.errorCode}${entry.errorMessage ? ` · ${entry.errorMessage}` : ''}` : ''
-      return `${entry.time} #${entry.session} ${entry.event} · ${entry.phase} · UI ${entry.interfaceLocale} → ${entry.requestedLocale} · ${entry.api}${result}${error}`
+      return `${entry.time} #${entry.session} ${entry.event} · ${entry.phase} · UI ${entry.interfaceLocale} → ${entry.requestedLocale} · ${entry.api}${entry.stopReason ? ` · ${entry.stopReason}` : ''}${result}${error}`
     }).join('\n')}</pre>
   </details>
 }

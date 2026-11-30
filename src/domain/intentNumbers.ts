@@ -6,7 +6,7 @@ const localNumbers = new Map<string, number>([
   ...'शून्य एक दो तीन चार पाँच छह सात आठ नौ दस ग्यारह बारह'.split(' ').map((word, index): [string, number] => [word, index]),
   ...'പൂജ്യം ഒന്ന് രണ്ട് മൂന്ന് നാല് അഞ്ച് ആറ് ഏഴ് എട്ട് ഒമ്പത് പത്ത് പതിനൊന്ന് പന്ത്രണ്ട്'.split(' ')
     .map((word, index): [string, number] => [word, index]),
-  ['पांच', 5], ['छः', 6], ['ഒന്നു', 1], ['രണ്ടു', 2], ['മൂന്നു', 3],
+  ['पांच', 5], ['छः', 6], ['ഒന്നു', 1], ['ഒരു', 1], ['രണ്ടു', 2], ['മൂന്നു', 3],
   ['सौ', 100], ['हज़ार', 1000], ['हजार', 1000],
   ['നൂറ്', 100], ['നൂറു', 100], ['ഇരുനൂറ്', 200], ['മുന്നൂറ്', 300], ['നാനൂറ്', 400],
   ['അഞ്ഞൂറ്', 500], ['അറുനൂറ്', 600], ['എഴുനൂറ്', 700], ['എഴുന്നൂറ്', 700], ['എഴുനൂറു', 700],
@@ -42,7 +42,7 @@ export function spokenInteger(input: string): number | null {
   return multiplier && remainder !== null && remainder < unit ? multiplier * unit + remainder : null
 }
 
-const currencyWord = String.raw`(?:rupees?|rupaye|rupaya|rs\.?|inr|रुपये|रुपए|रुपया|रुपएँ|रुपएं|रुपयों|रुपे|(?:आई|आइ)\s*एन\s*आर|രൂപ)`
+const currencyWord = String.raw`(?:rupees?|rupay|rupaye|rupaya|rs\.?|inr|रुपये|रुपए|रुपया|रुपएँ|रुपएं|रुपयों|रुपे|(?:आई|आइ)\s*एन\s*आर|രൂപ|രുപ)`
 const currencyPrefix = new RegExp(String.raw`^(?:₹\s*|${currencyWord}(?:\s*:\s*|\s+|(?=\d)))`, 'u')
 const currencySuffix = new RegExp(String.raw`(?:₹|രൂപ(?:യാണ്|ആണ്)?|(?<=[\s\d])${currencyWord})$`, 'u')
 

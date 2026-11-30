@@ -61,6 +61,7 @@ export const en = {
   "overflow": "This entry would exceed the ledger limit.",
   "unknown": "I couldn't match that command. Try an example or use a quick action.",
   "clarify": "Check the values and enter them before reviewing.",
+  "clarifyWholeDays": "This ledger records whole workdays only. Check the duration before continuing.",
   "clarifyAmount": "How much did you receive? Enter one amount to review.",
   "clarifyWorksite": "Choose the worksite you meant.",
   "clarifyDuplicateWorksite": "More than one worksite has that name. Choose the one you meant.",

@@ -1,6 +1,6 @@
 import { localDate, validDate } from './ledger'
 import { parseAmount, spokenInteger } from './intentNumbers'
-import { normalizeTranscript, shiftDate } from './transcript'
+import { normalizeTranscript, shiftDate, worksiteNoun } from './transcript'
 import { reportCommand } from './reportCommands'
 import type { ReportRequest } from './reportCommands'
 
@@ -24,6 +24,8 @@ export interface VoiceIntentParser {
   parse(transcript: string, today?: string): ParsedIntent
 }
 
+const addEmployer = new RegExp(String.raw`^add (?:${worksiteNoun}|employer) (.+?)(?: at (.+?)(?: per day)?)?$`, 'iu')
+
 export function knownCommand(transcript: string, today = localDate(), original = normalizeTranscript(transcript)): ParsedIntent {
   const command = original.toLowerCase()
   function result(action: Action, missing: Details['missing'] = [], ambiguity: Details['ambiguity'] = null): ParsedIntent {
@@ -35,7 +37,7 @@ export function knownCommand(transcript: string, today = localDate(), original =
   if (/^(?:how much (?:money )?(?:am i owed|is outstanding|do i have left)|(?:check|show(?: me)?) (?:my )?(?:outstanding wages|balance)|എനിക്ക് (?:ഇനി )?എത്ര (?:രൂപ )?(?:കിട്ടാനുണ്ട്|ബാക്കിയുണ്ട്)|(?:मेरे )?कितने पैसे बाकी हैं|कितनी मज़दूरी बाकी है)$/u.test(command)) {
     return result({ intent: 'QUERY_BALANCE', parameters: {} })
   }
-  const employer = /^add (?:worksite|employer) (.+?)(?: at (.+?)(?: per day)?)?$/i.exec(original) ??
+  const employer = addEmployer.exec(original) ??
     /^(.+?) ജോലിസ്ഥലം ചേർക്കുക(?:,? ദിവസക്കൂലി (.+))?$/u.exec(original) ??
     /^(.+?) कार्यस्थल जोड़ें(?:,? दिहाड़ी (.+))?$/u.exec(original)
   if (employer) {

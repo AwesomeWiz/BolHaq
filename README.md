@@ -163,6 +163,8 @@ Guest data is specific to this browser profile, device and origin. Development a
 7. Check Malayalam and Hindi statement text in Print or Save as PDF. Open the Android share sheet and verify that WhatsApp opens an editable draft for the chosen recipient. Use only test data.
 8. In an isolated profile, download a backup, cancel a restore, then confirm a restore and reload. Check worksite switching, historical rates, the active worksite and outstanding amounts.
 
+For TASK-002F, repeat three recordings in each language without reloading, then switch Malayalam → Hindi → Malayalam and record immediately. Include one short command, one command with a brief pause, and speech that runs up to the eight-second cloud recording cap. Repeat with background noise, and retry immediately after silence or cancellation. Check that each completed recording opens at most one review and that cancelling leaves the ledger unchanged. If cloud recording ends early, reproduce on an HTTPS development build with `?speech-debug=1` and capture the cloud lifecycle and stop reason using test phrases. Check the provider shown by the central microphone so browser and cloud results can be compared.
+
 Automated tests exercise the parser and ledger independently of a real microphone. Record device speech results separately.
 
 ## Guided tour and narration
